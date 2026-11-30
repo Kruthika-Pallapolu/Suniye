@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.DS_Store
+
+.env
+.env.*
+!.env.example
+
+# Local audio recordings
+work/*.aiff

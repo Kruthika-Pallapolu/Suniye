@@ -9,3 +9,14 @@ dist
 
 # Local audio recordings
 work/*.aiff
+work/*.wav
+work/*.mp3
+work/*.webm
+work/*.m4a
+work/*.ogg
+*.aiff
+*.wav
+*.mp3
+*.webm
+*.m4a
+*.ogg

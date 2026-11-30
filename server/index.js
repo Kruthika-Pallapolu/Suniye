@@ -17,6 +17,19 @@ function hasSarvamKey() {
   return Boolean(process.env.SARVAM_API_KEY?.trim());
 }
 
+const localAsrUrl = (process.env.LOCAL_ASR_URL || 'http://127.0.0.1:8001').replace(/\/$/, '');
+
+async function localAsrStatus() {
+  try {
+    const response = await fetch(`${localAsrUrl}/health`, { signal: AbortSignal.timeout(1200) });
+    if (!response.ok) return { available: false, state: `http_${response.status}` };
+    const status = await response.json();
+    return { available: Boolean(status.ready), state: String(status.state || (status.ready ? 'ready' : 'loading')) };
+  } catch (error) {
+    return { available: false, state: error?.name === 'TimeoutError' ? 'checking' : 'offline' };
+  }
+}
+
 function sessionLabel(req) {
   const value = req.get('x-suniye-session-id') || '';
   return /^\d{1,12}$/.test(value) ? value : 'manual';
@@ -80,9 +93,44 @@ function inspectPcm16Wav(buffer) {
   };
 }
 
-app.get('/api/status', (_req, res) => {
-  res.json({ sarvamConfigured: hasSarvamKey() });
+app.get('/api/status', async (_req, res) => {
+  const local = await localAsrStatus();
+  const sarvamConfigured = hasSarvamKey();
+  res.json({
+    sarvamConfigured,
+    localAvailable: local.available,
+    localState: local.state,
+    engine: sarvamConfigured ? 'sarvam' : local.available ? 'local-whisper' : 'unavailable',
+  });
 });
+
+async function transcribeWithLocalWhisper(req, res) {
+  try {
+    const response = await fetch(`${localAsrUrl}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': req.file.mimetype || 'application/octet-stream' },
+      body: req.file.buffer,
+      signal: AbortSignal.any([req.localAbortSignal, AbortSignal.timeout(120000)]),
+    });
+    const { payload } = await readProviderResponse(response);
+    if (!response.ok) {
+      const message = payload?.detail || 'Local Whisper could not transcribe this recording.';
+      console.warn(`[suniye] local transcription failed session=${sessionLabel(req)} status=${response.status} type=local_asr_error`);
+      return res.status(response.status).json({ error: message, engine: 'local-whisper' });
+    }
+    console.info(`[suniye] local transcript received session=${sessionLabel(req)} language=${payload.languageCode || 'unknown'} transcriptChars=${String(payload.transcript || '').length}`);
+    return res.json({ ...payload, engine: 'local-whisper' });
+  } catch (error) {
+    if (req.localAbortSignal.aborted) return;
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    const status = timedOut ? 504 : 503;
+    console.error(`[suniye] local transcription unavailable session=${sessionLabel(req)} status=${status} type=${error?.name || 'unknown'}`);
+    return res.status(status).json({
+      error: timedOut ? 'Local speech recognition took too long. Try a shorter recording.' : 'Local Whisper is starting or unavailable. Wait for its model to finish loading, then retry.',
+      engine: 'local-whisper',
+    });
+  }
+}
 
 app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
   const sessionId = sessionLabel(req);
@@ -90,8 +138,10 @@ app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
   req.on('aborted', () => requestController.abort());
   res.on('close', () => { if (!res.writableEnded) requestController.abort(); });
   if (!hasSarvamKey()) {
-    console.warn(`[suniye] transcription unavailable session=${sessionId}: SARVAM_API_KEY is not configured`);
-    return res.status(503).json({ error: 'Sarvam is not configured. Set SARVAM_API_KEY in the local .env file and restart the server.', providerStatus: 503 });
+    if (!req.file || req.file.size === 0) return res.status(400).json({ error: 'Choose a non-empty audio recording first.' });
+    req.localAbortSignal = requestController.signal;
+    console.info(`[suniye] using local speech engine session=${sessionId} bytes=${req.file.size} mime=${req.file.mimetype || 'unknown'}`);
+    return transcribeWithLocalWhisper(req, res);
   }
   if (!req.file || req.file.size === 0) {
     console.warn(`[suniye] transcription rejected session=${sessionId}: no audio file or empty audio`);
@@ -179,8 +229,8 @@ app.post('/api/translate', async (req, res) => {
   req.on('aborted', () => requestController.abort());
   res.on('close', () => { if (!res.writableEnded) requestController.abort(); });
   if (!hasSarvamKey()) {
-    console.warn(`[suniye] translation unavailable session=${sessionId}: SARVAM_API_KEY is not configured`);
-    return res.status(503).json({ error: 'Sarvam is not configured. Set SARVAM_API_KEY in the local .env file and restart the server.', providerStatus: 503 });
+    console.info(`[suniye] text translation unavailable session=${sessionId} engine=local-whisper reason=no_local_text_model`);
+    return res.status(501).json({ error: 'Offline mode can translate recognized speech to English, but does not include a text-translation model for this target language. The original transcript is preserved.', engine: 'local-whisper' });
   }
   const { input, targetLanguageCode, sourceLanguageCode = 'auto' } = req.body || {};
   if (typeof input !== 'string' || !input.trim()) return res.status(400).json({ error: 'Enter announcement text to translate.', providerStatus: 400 });
@@ -239,6 +289,7 @@ app.use((error, _req, res, next) => {
 });
 
 const server = http.createServer(app);
+const upgradedSockets = new Set();
 server.on('upgrade', (browserRequest, browserSocket, head) => {
   if (browserRequest.url?.split('?')[0] !== '/api/transcribe-stream') {
     browserSocket.destroy();
@@ -246,6 +297,8 @@ server.on('upgrade', (browserRequest, browserSocket, head) => {
   }
   const sessionCandidate = new URL(browserRequest.url, 'http://localhost').searchParams.get('client_session_id') || '';
   const sessionId = /^\d{1,12}$/.test(sessionCandidate) ? sessionCandidate : 'unknown';
+  upgradedSockets.add(browserSocket);
+  browserSocket.once('close', () => upgradedSockets.delete(browserSocket));
   if (!hasSarvamKey()) {
     console.warn(`[suniye] websocket unavailable session=${sessionId} status=503 reason=api_key_not_configured`);
     browserSocket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
@@ -344,6 +397,26 @@ server.on('upgrade', (browserRequest, browserSocket, head) => {
   browserSocket.on('error', () => upstream.destroy());
   upstream.end();
 });
-server.listen(process.env.PORT || 8787, '127.0.0.1', () => {
-  console.info(`[suniye] API listening on 127.0.0.1:${process.env.PORT || 8787}; Sarvam key configured=${hasSarvamKey()}`);
+const port = Number(process.env.PORT) || 8787;
+server.listen(port, '0.0.0.0', () => {
+  console.info(`[suniye] API listening on 0.0.0.0:${port}; Sarvam key configured=${hasSarvamKey()}`);
 });
+
+function shutdown(signal) {
+  console.info(`[suniye] received ${signal}; closing HTTP server`);
+  for (const socket of upgradedSockets) socket.end();
+  server.close(error => {
+    if (error) {
+      console.error(`[suniye] server shutdown error type=${error.name || 'unknown'}`);
+      process.exitCode = 1;
+    }
+  });
+  const forceExit = setTimeout(() => {
+    console.warn('[suniye] graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, 10000);
+  forceExit.unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

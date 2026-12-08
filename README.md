@@ -45,9 +45,9 @@ Do not put the Sarvam key in a `VITE_` variable. `.env` is ignored by Git. If th
 | Variable | Used by | Purpose |
 | --- | --- | --- |
 | `SARVAM_API_KEY` | Node.js backend only | Authenticates Saaras and Mayura requests |
-| `VITE_API_BASE_URL` | Frontend build | Backend origin for Vercel, for example `https://suniye-api.onrender.com`; leave blank locally |
-| `SUNIYE_ALLOWED_ORIGINS` | Node.js backend | Comma-separated exact frontend origins allowed for cross-origin HTTP and WebSocket requests |
-| `PORT` | Node.js backend | Listening port; Render supplies this in its runtime environment, local default is `8787` |
+| `VITE_API_BASE_URL` | Frontend build | Optional API origin. Leave blank for the single-domain Vercel deployment and local Vite proxy. |
+| `SUNIYE_ALLOWED_ORIGINS` | Node.js backend | Optional comma-separated extra origins for cross-origin local development; same-origin Vercel requests need no setting. |
+| `PORT` | Node.js backend | Listening port for local Node.js development; default is `8787`. Vercel manages its function port. |
 
 ## Local development
 
@@ -78,29 +78,28 @@ npm run build
 
 The automated tests cover the six environment matchers, number normalization, unrelated and conflicting announcements, alert deduplication, History wiring, PCM framing, Saaras realtime events, and session cancellation. They do not replace a real-browser microphone test with a valid Sarvam account.
 
-## Deploy frontend to Vercel and backend to Render
+## Deploy the complete app as one Vercel project
 
-### Render backend
+Import this repository once into Vercel, using the repository root as the project root. The checked-in `vercel.json` builds the Vite frontend into `dist` and routes `/api/*` to one Node.js function that exports the existing Express HTTP server. That server handles `/api/status`, `/api/transcribe`, `/api/translate`, and the `/api/transcribe-stream` WebSocket upgrade. The frontend uses relative `/api` and same-origin `ws:`/`wss:` URLs; do not set `VITE_API_BASE_URL` for Vercel.
 
-Create a Render **Web Service** from this repository using the **Node** runtime:
+**Vercel project settings**
 
-- Build command: `npm ci`
-- Start command: `npm run server`
-- Health check path: `/api/status`
-- Environment variables: `SARVAM_API_KEY` (secret) and `SUNIYE_ALLOWED_ORIGINS` (the exact Vercel site origin, such as `https://suniye.vercel.app`)
-
-The server binds to `0.0.0.0` and uses Render's `PORT`. Add any Vercel preview origins that should be allowed as comma-separated values in `SUNIYE_ALLOWED_ORIGINS`.
-
-### Vercel frontend
-
-Import the repository into Vercel as a Vite project:
-
+- Framework preset: Vite (auto-detected)
+- Root directory: repository root
 - Build command: `npm run build`
 - Output directory: `dist`
-- Environment variable: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` (origin only, no `/api` suffix)
+- Install command: `npm ci`
+- Node.js runtime: 20 or newer; Node 22 is recommended
+- Fluid Compute: enabled (required for WebSockets)
+- Environment variable: `SARVAM_API_KEY`, configured as a secret for Production and Preview as needed
+- Do not define `VITE_API_BASE_URL` for this deployment. Do not put `SARVAM_API_KEY` in any `VITE_` variable.
 
-Redeploy after setting the variable. The frontend sends HTTP requests to that backend and constructs `wss://` for realtime WebSocket traffic when the backend URL uses HTTPS. Never add `SARVAM_API_KEY` to Vercel.
+The `/api/transcribe-stream` connection carries the same live 16 kHz mono PCM stream as local development. Vercel closes a WebSocket when its function reaches its maximum duration. The Hobby limit is 300 seconds; Suniye rotates the connection before that limit while keeping microphone capture active and buffering frames during the handshake. The transcript stream can have a brief reconnect interval. The current Vercel WebSocket guide still contains a beta label, while Vercel's October 20, 2026 changelog announces general availability; use the current Function limits and confirm WebSockets are enabled for the project.
+
+Vercel Functions accept request bodies up to 4.5 MB. The existing multipart audio-upload feature therefore accepts recordings up to 4 MB on Vercel and shows a clear error for larger converted files. Local Node development retains the existing 20 MB limit. Realtime microphone streaming does not upload a single large audio body and remains separate from this upload limit.
+
+To deploy, connect the repository in Vercel, add `SARVAM_API_KEY` under **Project Settings → Environment Variables**, and deploy. The logo and favicon remain served from `public/assets/suniye-logo.png` and `index.html`.
 
 ## Privacy and current limits
 
-History is stored in the browser's local storage, not a shared account or server database. Keep the page open while listening. Recognition and translation quality depend on the recording and provider responses. Demo examples are simulated and are separate from live microphone processing. Test live audio in the target browser, language, and environment before relying on alerts.
+History is stored in the browser's local storage, not a shared account or server database. Keep the page open while listening. Recognition and translation quality depend on the recording and provider responses. Demo examples are simulated and are separate from live microphone processing. A Vercel function can serve a bounded live session; the browser reconnects for longer sessions. Test live audio in the target browser, language, and environment before relying on alerts.

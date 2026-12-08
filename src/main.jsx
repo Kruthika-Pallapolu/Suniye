@@ -6,9 +6,12 @@ import{normalizeSarvamRealtimeEvent}from'./sarvam-realtime.js';
 import{extractHospitalCriteria,extractAnnouncementDetails,parseHospitalAnnouncement,hospitalAnnouncementMatches,matchBusAnnouncement,matchRailwayAnnouncement,matchAirportAnnouncement,matchFinancialAnnouncement,isCriticalAnnouncement,claimNotificationEvent}from'./announcement-matching.js';
 import{REALTIME_PCM_FRAME_BYTES,collectPcmFrames,linear16ToBase64,resampleToLinear16}from'./realtime-pcm.js';
 import{scheduleSelectedAlarmPattern}from'./alarm-audio.js';
+import{decideSocketRotation,VERCEL_SOCKET_FORCE_ROTATION_MS,VERCEL_SOCKET_ROTATION_MS}from'./realtime-rotation.js';
 import './style.css';
 
 const API_BASE_URL=String(import.meta.env.VITE_API_BASE_URL||'').trim().replace(/\/+$/,'');
+const IS_VERCEL_DEPLOYMENT=import.meta.env.PROD&&__VERCEL_DEPLOYMENT__;
+const VERCEL_MAX_UPLOAD_BYTES=4*1024*1024;
 function apiUrl(path){return `${API_BASE_URL}${path}`}
 function apiWebSocketUrl(path){const base=new URL(API_BASE_URL||location.origin,location.href);base.protocol=base.protocol==='https:'?'wss:':'ws:';base.pathname=path;base.search='';base.hash='';return base.toString()}
 
@@ -161,7 +164,7 @@ function App(){
   const [liveTranscripts,setLiveTranscripts]=useState(()=>{try{const saved=JSON.parse(sessionStorage.getItem('suniye.live-transcripts')||'[]');return Array.isArray(saved)?saved:[]}catch{return []}});
   const [alert,setAlert]=useState(null),[helpOpen,setHelpOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false),[previewingAlarm,setPreviewingAlarm]=useState(''),[previewError,setPreviewError]=useState(''),[demo,setDemo]=useState(true),[apiReady,setApiReady]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[announcementStatus,setAnnouncementStatus]=useState(''),[announcementError,setAnnouncementError]=useState('');
   const [soundEnabled,setSoundEnabled]=useState(()=>{try{return localStorage.getItem('suniye.sound-enabled')!=='false'}catch{return true}}),[vibrationEnabled,setVibrationEnabled]=useState(()=>{try{return localStorage.getItem('suniye.vibration-enabled')!=='false'}catch{return true}}),[alarmSoundId,setAlarmSoundId]=useState(()=>{try{const id=localStorage.getItem('suniye.alarm-sound');return ALARM_SOUNDS.some(sound=>sound.id===id)?id:'classic'}catch{return 'classic'}}),[alertFeedback,setAlertFeedback]=useState('');
-  const fileRef=useRef(null),liveFeedRef=useRef(null),feedAtBottomRef=useRef(true),previewNodesRef=useRef([]),previewTimeoutRef=useRef(null),previewRequestRef=useRef(0),sessionRunningRef=useRef(false),sessionStartPendingRef=useRef(false),sessionRequestRef=useRef(0),activeSessionIdRef=useRef(0),sessionSequenceRef=useRef(0),sessionRunRef=useRef(0),sessionControllerRef=useRef(null),notifiedFinalEventsRef=useRef(new Set()),alertAudioContextRef=useRef(null),alarmNodesRef=useRef([]),alarmIntervalRef=useRef(null),vibrationIntervalRef=useRef(null),alertQueueRef=useRef([]),alertIdSequenceRef=useRef(0),continuousStreamRef=useRef(null),continuousContextRef=useRef(null),continuousSourceRef=useRef(null),continuousProcessorRef=useRef(null),continuousMuteRef=useRef(null),voiceStreamInfoRef=useRef(null),segmentCounterRef=useRef(0),realtimeSocketRef=useRef(null),realtimeActiveRef=useRef(false),realtimeCurrentRef=useRef(null),realtimeChunkCountRef=useRef(0),pcmResamplerRef=useRef(null),pcmPendingBytesRef=useRef(new Uint8Array(0)),pendingRealtimeAudioRef=useRef([]),streamingSessionRef=useRef(false);
+  const fileRef=useRef(null),liveFeedRef=useRef(null),feedAtBottomRef=useRef(true),previewNodesRef=useRef([]),previewTimeoutRef=useRef(null),previewRequestRef=useRef(0),sessionRunningRef=useRef(false),sessionStartPendingRef=useRef(false),sessionRequestRef=useRef(0),activeSessionIdRef=useRef(0),sessionSequenceRef=useRef(0),sessionRunRef=useRef(0),sessionControllerRef=useRef(null),notifiedFinalEventsRef=useRef(new Set()),alertAudioContextRef=useRef(null),alarmNodesRef=useRef([]),alarmIntervalRef=useRef(null),vibrationIntervalRef=useRef(null),alertQueueRef=useRef([]),alertIdSequenceRef=useRef(0),continuousStreamRef=useRef(null),continuousContextRef=useRef(null),continuousSourceRef=useRef(null),continuousProcessorRef=useRef(null),continuousMuteRef=useRef(null),voiceStreamInfoRef=useRef(null),segmentCounterRef=useRef(0),realtimeSocketRef=useRef(null),realtimeRotationRef=useRef(null),realtimeActiveRef=useRef(false),realtimeCurrentRef=useRef(null),realtimeChunkCountRef=useRef(0),pcmResamplerRef=useRef(null),pcmPendingBytesRef=useRef(new Uint8Array(0)),pendingRealtimeAudioRef=useRef([]),streamingSessionRef=useRef(false);
   useEffect(()=>{let cancelled=false;const refresh=()=>fetch(apiUrl('/api/status')).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(cancelled)return;setApiReady(Boolean(d.sarvamConfigured))}).catch(()=>{if(!cancelled)setApiReady(false)});void refresh();const timer=setInterval(()=>{if(!sessionRunningRef.current)void refresh()},5000);return()=>{cancelled=true;clearInterval(timer)}},[]);
   useEffect(()=>{try{localStorage.setItem('suniye.matched-alerts',JSON.stringify(matchedAlerts))}catch{}},[matchedAlerts]);
   useEffect(()=>{try{localStorage.setItem('suniye.announcement-history',JSON.stringify(announcementHistory.slice(0,250)))}catch{}},[announcementHistory]);
@@ -216,6 +219,7 @@ function App(){
       for(const audio of backlog){socket.send(JSON.stringify({event:'audio_input',audio}));realtimeChunkCountRef.current++}
       realtimeActiveRef.current=true;settled=true;
       console.info(`[suniye] frontend-to-backend websocket connected session=${sessionId} run=${runId} model=saaras:v4 language=auto sampleRate=16000 encoding=linear16 bufferedAudioChunks=${backlog.length}`);
+      if(IS_VERCEL_DEPLOYMENT){const connectedAt=Date.now();scheduleVercelSocketRotation(sessionId,runId,socket,connectedAt+VERCEL_SOCKET_ROTATION_MS,connectedAt+VERCEL_SOCKET_FORCE_ROTATION_MS)}
       resolve(true);
      }catch(error){realtimeActiveRef.current=false;socket.close();fail(Error('Could not send buffered microphone audio to Saaras.'))}
     };
@@ -237,7 +241,32 @@ function App(){
     };
    });
   }
- async function transcribe(blob){setBusy(true);setError('');try{const prepared=await toSarvamWav(blob);const fd=new FormData();const ext=prepared.type.includes('wav')?'wav':prepared.type.includes('mp4')?'mp4':prepared.type.includes('ogg')?'ogg':'webm';fd.append('audio',prepared,`recording.${ext}`);const r=await fetch(apiUrl('/api/transcribe'),{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw Error(apiError(r,d,'Transcription failed.'));if(!d.transcript?.trim())throw Error('Sarvam returned an empty transcript.');setPrefText(d.transcript);setPref(extractPreference(d.transcript));setDemo(false)}catch(e){setError(e.message||'Transcription failed.')}finally{setBusy(false)}}
+  function scheduleVercelSocketRotation(sessionId,runId,socket,rotationDeadline=Date.now()+VERCEL_SOCKET_ROTATION_MS,forceDeadline=Date.now()+VERCEL_SOCKET_FORCE_ROTATION_MS){
+   clearTimeout(realtimeRotationRef.current);
+   const transcriptActive=realtimeCurrentRef.current?.sessionId===sessionId&&realtimeCurrentRef.current?.runId===runId;
+   const decision=decideSocketRotation(Date.now(),rotationDeadline,forceDeadline,transcriptActive);
+   realtimeRotationRef.current=setTimeout(()=>{
+    realtimeRotationRef.current=null;
+    if(!IS_VERCEL_DEPLOYMENT||!isActiveSession(sessionId,runId)||realtimeSocketRef.current!==socket)return;
+    const activeTranscript=realtimeCurrentRef.current?.sessionId===sessionId&&realtimeCurrentRef.current?.runId===runId;
+    const next=decideSocketRotation(Date.now(),rotationDeadline,forceDeadline,activeTranscript);
+    if(next.action==='wait'){
+     scheduleVercelSocketRotation(sessionId,runId,socket,rotationDeadline,forceDeadline);
+     return;
+    }
+    console.info(`[suniye] rotating Vercel realtime connection session=${sessionId} run=${runId} pendingAudio=${pendingRealtimeAudioRef.current.length}`);
+    realtimeActiveRef.current=false;
+    const reconnect=connectSarvamRealtime(sessionId,runId);
+    try{socket.close(1000,'Vercel function duration rotation')}catch{}
+    reconnect.catch(error=>{
+     if(!isActiveSession(sessionId,runId))return;
+     const message=`Saaras realtime reconnection failed: ${error?.message||'unknown WebSocket failure'}. The listening session was paused.`;
+     console.error(`[suniye] Vercel realtime rotation failed session=${sessionId} run=${runId} type=${error?.name||'unknown'}`);
+     setAnnouncementError(message);endListeningSession('paused');
+    });
+   },decision.delayMs);
+  }
+ async function transcribe(blob){setBusy(true);setError('');try{const prepared=await toSarvamWav(blob);if(IS_VERCEL_DEPLOYMENT&&prepared.size>VERCEL_MAX_UPLOAD_BYTES)throw Error('This recording is too large for Vercel’s 4.5 MB function request limit. Choose a recording under 4 MB or record a shorter clip.');const fd=new FormData();const ext=prepared.type.includes('wav')?'wav':prepared.type.includes('mp4')?'mp4':prepared.type.includes('ogg')?'ogg':'webm';fd.append('audio',prepared,`recording.${ext}`);const r=await fetch(apiUrl('/api/transcribe'),{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw Error(apiError(r,d,'Transcription failed.'));if(!d.transcript?.trim())throw Error('Sarvam returned an empty transcript.');setPrefText(d.transcript);setPref(extractPreference(d.transcript));setDemo(false)}catch(e){setError(e.message||'Transcription failed.')}finally{setBusy(false)}}
  async function transcribeAnnouncement(blob,capturedStats=null,segmentMeta=null){
   const sessionId=segmentMeta?.sessionId,controller=sessionId?sessionControllerRef.current:null,isValid=()=>!sessionId||(isActiveSession(sessionId)&&sessionControllerRef.current===controller);
   if(!isValid())return;
@@ -257,6 +286,7 @@ function App(){
 
    setAnnouncementStatus(`Preparing ${blob.type||'audio'}${stats?` · ${stats.seconds.toFixed(1)}s · ${stats.rms.toFixed(5)} RMS · ${stats.peak.toFixed(5)} peak`:''} for Saaras v4…`);
    const prepared=await toSarvamWav(blob);
+   if(IS_VERCEL_DEPLOYMENT&&prepared.size>VERCEL_MAX_UPLOAD_BYTES)throw Error('This recording is too large for Vercel’s 4.5 MB function request limit. Choose a recording under 4 MB or record a shorter clip.');
    if(!isValid())return;
    const type=prepared.type.split(';')[0].toLowerCase();
    const extensions={'audio/webm':'webm','audio/mp4':'mp4','audio/ogg':'ogg','audio/aiff':'aiff','audio/x-aiff':'aiff','audio/wav':'wav','audio/x-wav':'wav','audio/mpeg':'mp3','audio/mp3':'mp3','audio/flac':'flac','audio/aac':'aac'};
@@ -308,7 +338,7 @@ function App(){
       realtimeChunkCountRef.current++;
       if(realtimeChunkCountRef.current===1||realtimeChunkCountRef.current%50===0)console.info(`[suniye] realtime audio sent session=${capture.sessionId} count=${realtimeChunkCountRef.current} rate=16000 channels=1 encoding=linear16 chunkMs=${(chunkBytes/32).toFixed(1)} bytes=${chunkBytes}`);
      }else if(socket?.readyState===WebSocket.CONNECTING){
-      if(pendingRealtimeAudioRef.current.length>=64)throw Error('Realtime connection took too long; initial audio buffer reached its limit.');
+      if(pendingRealtimeAudioRef.current.length>=128)throw Error('Realtime connection took too long; buffered audio reached its limit.');
       pendingRealtimeAudioRef.current.push(audio);
      }else throw Error('Realtime transcription socket is not open.');
     }
@@ -393,6 +423,7 @@ function App(){
    }
   }
   function endListeningSession(nextState='idle'){
+   clearTimeout(realtimeRotationRef.current);realtimeRotationRef.current=null;
    sessionStartPendingRef.current=false;
    sessionRequestRef.current++;
    const endedSessionId=activeSessionIdRef.current;

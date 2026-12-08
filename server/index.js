@@ -5,9 +5,11 @@ import dotenv from 'dotenv';
 import http from 'node:http';
 import https from 'node:https';
 import { createHash, randomBytes } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 dotenv.config();
-const app = express();
+export const app = express();
 const configuredOrigins = new Set([
   'http://localhost:5173', 'http://127.0.0.1:5173',
   ...(process.env.SUNIYE_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean),
@@ -25,7 +27,7 @@ app.use((req, res, next) => {
 app.use(cors({ origin: true, methods: ['GET', 'POST', 'OPTIONS'], allowedHeaders: ['Content-Type', 'x-suniye-session-id'] }));
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
+  limits: { fileSize: (process.env.VERCEL || process.env.SUNIYE_SERVERLESS) ? 4 * 1024 * 1024 : 20 * 1024 * 1024 },
 });
 app.use(express.json({ limit: '32kb' }));
 
@@ -241,7 +243,9 @@ app.use((error, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof multer.MulterError) {
     const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    const message = error.code === 'LIMIT_FILE_SIZE' ? 'Audio file is too large. Choose a recording under 20 MB.' : 'Audio upload could not be read.';
+    const message = error.code === 'LIMIT_FILE_SIZE'
+      ? ((process.env.VERCEL || process.env.SUNIYE_SERVERLESS) ? 'Audio file is too large for this Vercel deployment. Choose a recording under 4 MB.' : 'Audio file is too large. Choose a recording under 20 MB.')
+      : 'Audio upload could not be read.';
     console.warn(`[suniye] request rejected status=${status} type=${error.code}`);
     return res.status(status).json({ error: message, providerStatus: status });
   }
@@ -249,7 +253,7 @@ app.use((error, _req, res, next) => {
   return res.status(400).json({ error: 'Request could not be processed. Check the audio file or translation text and try again.', providerStatus: 400 });
 });
 
-const server = http.createServer(app);
+export const server = http.createServer(app);
 const upgradedSockets = new Set();
 server.on('upgrade', (browserRequest, browserSocket, head) => {
   if (browserRequest.url?.split('?')[0] !== '/api/transcribe-stream') {
@@ -365,25 +369,30 @@ server.on('upgrade', (browserRequest, browserSocket, head) => {
   upstream.end();
 });
 const port = Number(process.env.PORT) || 8787;
-server.listen(port, '0.0.0.0', () => {
-  console.info(`[suniye] API listening on 0.0.0.0:${port}; Sarvam key configured=${hasSarvamKey()}`);
-});
-
-function shutdown(signal) {
-  console.info(`[suniye] received ${signal}; closing HTTP server`);
-  for (const socket of upgradedSockets) socket.end();
-  server.close(error => {
-    if (error) {
-      console.error(`[suniye] server shutdown error type=${error.name || 'unknown'}`);
-      process.exitCode = 1;
-    }
+const isDirectRun = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  server.listen(port, '0.0.0.0', () => {
+    console.info(`[suniye] API listening on 0.0.0.0:${port}; Sarvam key configured=${hasSarvamKey()}`);
   });
-  const forceExit = setTimeout(() => {
-    console.warn('[suniye] graceful shutdown timed out; forcing exit');
-    process.exit(1);
-  }, 10000);
-  forceExit.unref();
+
+  function shutdown(signal) {
+    console.info(`[suniye] received ${signal}; closing HTTP server`);
+    for (const socket of upgradedSockets) socket.end();
+    server.close(error => {
+      if (error) {
+        console.error(`[suniye] server shutdown error type=${error.name || 'unknown'}`);
+        process.exitCode = 1;
+      }
+    });
+    const forceExit = setTimeout(() => {
+      console.warn('[suniye] graceful shutdown timed out; forcing exit');
+      process.exit(1);
+    }, 10000);
+    forceExit.unref();
+  }
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+export default server;

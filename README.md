@@ -1,73 +1,106 @@
 # Suniye
 
-Suniye is a voice-first announcement assistant prototype. It captures microphone audio in the browser, streams mono 16 kHz PCM to Sarvam Saaras v4 for live transcription and language detection, uses Sarvam Mayura for translation when needed, and matches finalized announcements against Bus Station or Hospital alert preferences. Matched alerts include persistent sound/vibration options and acknowledgement; demo mode remains available.
+Suniye is a voice-first accessibility app for following public announcements in multilingual transport and service locations. A user configures an alert, starts a browser microphone session, and receives an alert when a finalized announcement matches the saved intent. Suniye processes audio from the user's microphone; it does not connect to venue public-address systems or run as a background listening service.
 
-## Architecture
+## Environments
 
-- **Frontend:** React 18 and Vite, built into static assets and served by Nginx.
-- **Backend:** Express on Node.js, running as a separate container on the private Compose network.
-- **Proxy:** Nginx serves the frontend and forwards `/api/*` requests to `backend:8787`. It forwards WebSocket upgrades for `/api/transcribe-stream` as well as regular API requests.
-- **Sarvam:** Saaras and Mayura calls are made only by the backend. `SARVAM_API_KEY` is not part of the frontend bundle.
+One shared experience supports six environments:
 
-The browser microphone is accessed from the web page. For a local Docker run, use `http://localhost:8080`, which browsers treat as a secure context for microphone access. Public deployments need HTTPS for microphone access.
+| Mode | Environment | Alert information |
+| --- | --- | --- |
+| Transport | Bus Station | Bus number, origin and destination; platform extraction |
+| Transport | Railway Station | Train number/name, boarding station, destination and optional platform |
+| Transport | Airport | Flight, destination, airline and arrival/departure context; gate and baggage updates |
+| Service | Hospital | Token, department, doctor and consultation room |
+| Service | Bank | Token, service and preferred counter |
+| Service | Government Office | Application/token, department, service, counter and room |
 
-## Prerequisites
+The app normalizes supported spoken English numbers, checks finalized transcripts against the selected alert, and avoids notifications for unrelated or conflicting identifiers. Critical safety announcements are surfaced separately. Matched and unmatched finalized announcements appear in browser History.
 
-- Docker Desktop for Mac (or Docker Engine) with Docker Compose v2.
-- A Sarvam API key for real transcription and translation. The app and demo mode still start without a key; live Sarvam features report that configuration is missing.
+## How it works
 
-## Configure Sarvam securely
+The browser captures microphone audio and streams mono 16 kHz PCM to the Node.js backend over a WebSocket. The backend connects to Sarvam Saaras v4 for live speech recognition and uses Sarvam Mayura for translation. Credentials stay on the backend. Partial text is shown as it arrives; only final transcripts are translated for matching and notification handling.
 
-Create the local environment file from the placeholder template:
+## Requirements
 
-```sh
-cp .env.example .env
-```
+- Node.js 20 or newer and npm
+- A Sarvam API key for live transcription and translation
+- A modern browser with microphone access; microphone use requires localhost or HTTPS
 
-Add your key to `SARVAM_API_KEY` in `.env` on your machine. Do not put the key in frontend code or commit `.env`. Compose passes the value only to the backend container; `.env` is excluded from the Docker build context and Git.
-
-## Start with Docker
-
-From the project directory, run:
-
-```sh
-docker compose up --build
-```
-
-Open **http://localhost:8080**. Microphone access is requested by the browser when you start a listening session. To use a different local port, set `SUNIYE_PORT` in `.env` (for example, `SUNIYE_PORT=8090`) and open that port instead.
-
-Stop the containers with **Ctrl+C** in the foreground, or from another terminal:
+## Install and configure
 
 ```sh
-docker compose down
+npm ci
+test -f .env || cp .env.example .env
 ```
 
-To view service logs:
+Put the key in the backend's local `.env` file:
 
-```sh
-docker compose logs -f frontend backend
+```dotenv
+SARVAM_API_KEY=your_key_here
 ```
 
-## Health and troubleshooting
+Do not put the Sarvam key in a `VITE_` variable. `.env` is ignored by Git. If the key is absent, the interface and separate demo remain available, while live Sarvam functions show a configuration error.
 
-- Frontend container health: `http://localhost:8080/health` should return `ok`.
-- Backend status through the proxy: `http://localhost:8080/api/status` returns whether Sarvam is configured, without returning the key.
-- **Live features say Sarvam is unavailable:** check that `.env` contains a non-empty `SARVAM_API_KEY`, then restart with `docker compose up --build`.
-- **Microphone permission is unavailable:** allow microphone access for `localhost` in the browser and check macOS Privacy & Security → Microphone. Use `http://localhost`, not a LAN IP over plain HTTP.
-- **Page cannot reach the backend:** check `docker compose ps` and `docker compose logs backend frontend`; Compose waits for the backend health check before starting Nginx.
-- **Realtime connection fails:** the browser connects to `/api/transcribe-stream`; Nginx upgrades that connection and forwards it to the backend. Check backend logs for the upstream Saaras handshake status. Live streaming also requires a valid key and outbound access to `api.sarvam.ai:443` from the backend container.
-- **Port 8080 is occupied:** set `SUNIYE_PORT` to an available port in `.env`, then restart Compose.
-
-## Prototype scope
-
-The current prototype supports live microphone streaming, partial and final transcription, automatic language detection, translation, Bus Station and Hospital intent matching, notification history, and persistent acknowledged alerts. Demo mode remains a separate fallback. Audio capture is limited to an active user-started session; the app does not listen in the background. Public production hosting, multi-user accounts, durable shared history, and scaling beyond a single prototype instance are future expansion work.
+| Variable | Used by | Purpose |
+| --- | --- | --- |
+| `SARVAM_API_KEY` | Node.js backend only | Authenticates Saaras and Mayura requests |
+| `VITE_API_BASE_URL` | Frontend build | Backend origin for Vercel, for example `https://suniye-api.onrender.com`; leave blank locally |
+| `SUNIYE_ALLOWED_ORIGINS` | Node.js backend | Comma-separated exact frontend origins allowed for cross-origin HTTP and WebSocket requests |
+| `PORT` | Node.js backend | Listening port; Render supplies this in its runtime environment, local default is `8787` |
 
 ## Local development
 
+Start both Vite and the Node.js backend in one terminal:
+
 ```sh
-npm install
-cp .env.example .env
 npm run dev
 ```
 
-The Vite development server proxies `/api` and WebSocket traffic to the Express backend on port `8787`.
+Open **http://127.0.0.1:5173**. Vite serves the frontend and proxies `/api` HTTP requests and `/api/transcribe-stream` WebSocket upgrades to the backend at `127.0.0.1:8787`.
+
+To run them separately in two terminals:
+
+```sh
+npm run dev:backend
+npm run dev:frontend
+```
+
+To run only the backend, use `npm run server`. Its status endpoint is `http://127.0.0.1:8787/api/status` and reports whether the key is configured without returning its value.
+
+## Tests and production build
+
+```sh
+npm test
+npm run check:server
+npm run build
+```
+
+The automated tests cover the six environment matchers, number normalization, unrelated and conflicting announcements, alert deduplication, History wiring, PCM framing, Saaras realtime events, and session cancellation. They do not replace a real-browser microphone test with a valid Sarvam account.
+
+## Deploy frontend to Vercel and backend to Render
+
+### Render backend
+
+Create a Render **Web Service** from this repository using the **Node** runtime:
+
+- Build command: `npm ci`
+- Start command: `npm run server`
+- Health check path: `/api/status`
+- Environment variables: `SARVAM_API_KEY` (secret) and `SUNIYE_ALLOWED_ORIGINS` (the exact Vercel site origin, such as `https://suniye.vercel.app`)
+
+The server binds to `0.0.0.0` and uses Render's `PORT`. Add any Vercel preview origins that should be allowed as comma-separated values in `SUNIYE_ALLOWED_ORIGINS`.
+
+### Vercel frontend
+
+Import the repository into Vercel as a Vite project:
+
+- Build command: `npm run build`
+- Output directory: `dist`
+- Environment variable: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` (origin only, no `/api` suffix)
+
+Redeploy after setting the variable. The frontend sends HTTP requests to that backend and constructs `wss://` for realtime WebSocket traffic when the backend URL uses HTTPS. Never add `SARVAM_API_KEY` to Vercel.
+
+## Privacy and current limits
+
+History is stored in the browser's local storage, not a shared account or server database. Keep the page open while listening. Recognition and translation quality depend on the recording and provider responses. Demo examples are simulated and are separate from live microphone processing. Test live audio in the target browser, language, and environment before relying on alerts.

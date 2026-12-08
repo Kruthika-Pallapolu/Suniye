@@ -28,3 +28,8 @@ export function scheduleAlarmPattern(context, sound) {
     return { status: 'blocked', nodes: [], durationMs: 0 };
   }
 }
+
+export function scheduleSelectedAlarmPattern(context, sounds, soundId) {
+  const selected = sounds.find(sound => sound.id === soundId) || sounds[0];
+  return selected ? scheduleAlarmPattern(context, selected) : { status: 'blocked', nodes: [], durationMs: 0 };
+}

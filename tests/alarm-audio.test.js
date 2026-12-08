@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scheduleAlarmPattern } from '../src/alarm-audio.js';
+import { scheduleAlarmPattern, scheduleSelectedAlarmPattern } from '../src/alarm-audio.js';
 
 function fakeAudioContext(state = 'running') {
   const calls = [];
@@ -9,7 +9,7 @@ function fakeAudioContext(state = 'running') {
     currentTime: 10,
     destination: {},
     createOscillator() {
-      const oscillator = { frequency: {}, connect() {}, start(time) { calls.push(['start', time]); }, stop(time) { calls.push(['stop', time]); } };
+      const oscillator = { frequency: { set value(value) { calls.push(['frequency', value]); } }, connect() {}, start(time) { calls.push(['start', time]); }, stop(time) { calls.push(['stop', time]); } };
       return oscillator;
     },
     createGain() {
@@ -46,4 +46,17 @@ test('alarm does not schedule audio while the browser context is suspended', () 
   const { context } = fakeAudioContext('suspended');
   const result = scheduleAlarmPattern(context, { id: 'urgent', wave: 'square', notes: [[960, 0.13, 0.1]] });
   assert.deepEqual(result, { status: 'blocked', nodes: [], durationMs: 0 });
+});
+
+test('selected sound is the sound scheduled for both alert and preview playback paths', () => {
+  const { context, calls } = fakeAudioContext();
+  const sounds = [
+    { id: 'soft', wave: 'sine', notes: [[440, 0.1, 0.02]] },
+    { id: 'selected', wave: 'square', notes: [[880, 0.2, 0.03]] },
+  ];
+  const result = scheduleSelectedAlarmPattern(context, sounds, 'selected');
+  assert.equal(result.status, 'played');
+  assert.equal(result.durationMs, 230);
+  assert.equal(calls.filter(call => call[0] === 'start').length, 1);
+  assert.ok(calls.some(call => call[0] === 'frequency' && call[1] === 880));
 });

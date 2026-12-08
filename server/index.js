@@ -1,4 +1,5 @@
 import express from 'express';
+import cors from 'cors';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import http from 'node:http';
@@ -7,6 +8,21 @@ import { createHash, randomBytes } from 'node:crypto';
 
 dotenv.config();
 const app = express();
+const configuredOrigins = new Set([
+  'http://localhost:5173', 'http://127.0.0.1:5173',
+  ...(process.env.SUNIYE_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean),
+]);
+function isAllowedOrigin(origin, requestHost) {
+  if (!origin || configuredOrigins.has(origin)) return true;
+  try { return new URL(origin).host === requestHost; } catch { return false; }
+}
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (isAllowedOrigin(origin, req.get('host'))) return next();
+  console.warn(`[suniye] request rejected status=403 reason=origin_not_allowed origin=${origin}`);
+  return res.status(403).json({ error: 'This frontend origin is not allowed by the Suniye backend.' });
+});
+app.use(cors({ origin: true, methods: ['GET', 'POST', 'OPTIONS'], allowedHeaders: ['Content-Type', 'x-suniye-session-id'] }));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 },
@@ -15,19 +31,6 @@ app.use(express.json({ limit: '32kb' }));
 
 function hasSarvamKey() {
   return Boolean(process.env.SARVAM_API_KEY?.trim());
-}
-
-const localAsrUrl = (process.env.LOCAL_ASR_URL || 'http://127.0.0.1:8001').replace(/\/$/, '');
-
-async function localAsrStatus() {
-  try {
-    const response = await fetch(`${localAsrUrl}/health`, { signal: AbortSignal.timeout(1200) });
-    if (!response.ok) return { available: false, state: `http_${response.status}` };
-    const status = await response.json();
-    return { available: Boolean(status.ready), state: String(status.state || (status.ready ? 'ready' : 'loading')) };
-  } catch (error) {
-    return { available: false, state: error?.name === 'TimeoutError' ? 'checking' : 'offline' };
-  }
 }
 
 function sessionLabel(req) {
@@ -93,56 +96,17 @@ function inspectPcm16Wav(buffer) {
   };
 }
 
-app.get('/api/status', async (_req, res) => {
-  const local = await localAsrStatus();
+app.get('/api/status', (_req, res) => {
   const sarvamConfigured = hasSarvamKey();
-  res.json({
-    sarvamConfigured,
-    localAvailable: local.available,
-    localState: local.state,
-    engine: sarvamConfigured ? 'sarvam' : local.available ? 'local-whisper' : 'unavailable',
-  });
+  res.json({ sarvamConfigured, engine: sarvamConfigured ? 'sarvam' : 'unavailable' });
 });
-
-async function transcribeWithLocalWhisper(req, res) {
-  try {
-    const response = await fetch(`${localAsrUrl}/transcribe`, {
-      method: 'POST',
-      headers: { 'Content-Type': req.file.mimetype || 'application/octet-stream' },
-      body: req.file.buffer,
-      signal: AbortSignal.any([req.localAbortSignal, AbortSignal.timeout(120000)]),
-    });
-    const { payload } = await readProviderResponse(response);
-    if (!response.ok) {
-      const message = payload?.detail || 'Local Whisper could not transcribe this recording.';
-      console.warn(`[suniye] local transcription failed session=${sessionLabel(req)} status=${response.status} type=local_asr_error`);
-      return res.status(response.status).json({ error: message, engine: 'local-whisper' });
-    }
-    console.info(`[suniye] local transcript received session=${sessionLabel(req)} language=${payload.languageCode || 'unknown'} transcriptChars=${String(payload.transcript || '').length}`);
-    return res.json({ ...payload, engine: 'local-whisper' });
-  } catch (error) {
-    if (req.localAbortSignal.aborted) return;
-    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
-    const status = timedOut ? 504 : 503;
-    console.error(`[suniye] local transcription unavailable session=${sessionLabel(req)} status=${status} type=${error?.name || 'unknown'}`);
-    return res.status(status).json({
-      error: timedOut ? 'Local speech recognition took too long. Try a shorter recording.' : 'Local Whisper is starting or unavailable. Wait for its model to finish loading, then retry.',
-      engine: 'local-whisper',
-    });
-  }
-}
 
 app.post('/api/transcribe', upload.single('audio'), async (req, res) => {
   const sessionId = sessionLabel(req);
   const requestController = new AbortController();
   req.on('aborted', () => requestController.abort());
   res.on('close', () => { if (!res.writableEnded) requestController.abort(); });
-  if (!hasSarvamKey()) {
-    if (!req.file || req.file.size === 0) return res.status(400).json({ error: 'Choose a non-empty audio recording first.' });
-    req.localAbortSignal = requestController.signal;
-    console.info(`[suniye] using local speech engine session=${sessionId} bytes=${req.file.size} mime=${req.file.mimetype || 'unknown'}`);
-    return transcribeWithLocalWhisper(req, res);
-  }
+  if (!hasSarvamKey()) return res.status(503).json({ error: 'SARVAM_API_KEY is not configured on the backend. Add it to the server environment and restart Suniye.', providerStatus: 503 });
   if (!req.file || req.file.size === 0) {
     console.warn(`[suniye] transcription rejected session=${sessionId}: no audio file or empty audio`);
     return res.status(400).json({ error: 'Choose a non-empty audio recording first.', providerStatus: 400 });
@@ -228,10 +192,7 @@ app.post('/api/translate', async (req, res) => {
   const requestController = new AbortController();
   req.on('aborted', () => requestController.abort());
   res.on('close', () => { if (!res.writableEnded) requestController.abort(); });
-  if (!hasSarvamKey()) {
-    console.info(`[suniye] text translation unavailable session=${sessionId} engine=local-whisper reason=no_local_text_model`);
-    return res.status(501).json({ error: 'Offline mode can translate recognized speech to English, but does not include a text-translation model for this target language. The original transcript is preserved.', engine: 'local-whisper' });
-  }
+  if (!hasSarvamKey()) return res.status(503).json({ error: 'SARVAM_API_KEY is not configured on the backend. Add it to the server environment and restart Suniye.', providerStatus: 503 });
   const { input, targetLanguageCode, sourceLanguageCode = 'auto' } = req.body || {};
   if (typeof input !== 'string' || !input.trim()) return res.status(400).json({ error: 'Enter announcement text to translate.', providerStatus: 400 });
   if (input.length > 1000) return res.status(400).json({ error: 'Announcement text must be 1,000 characters or less.', providerStatus: 400 });
@@ -297,6 +258,12 @@ server.on('upgrade', (browserRequest, browserSocket, head) => {
   }
   const sessionCandidate = new URL(browserRequest.url, 'http://localhost').searchParams.get('client_session_id') || '';
   const sessionId = /^\d{1,12}$/.test(sessionCandidate) ? sessionCandidate : 'unknown';
+  const origin = browserRequest.headers.origin;
+  if (!isAllowedOrigin(origin, browserRequest.headers.host)) {
+    console.warn(`[suniye] websocket rejected session=${sessionId} status=403 reason=origin_not_allowed origin=${origin}`);
+    browserSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
   upgradedSockets.add(browserSocket);
   browserSocket.once('close', () => upgradedSockets.delete(browserSocket));
   if (!hasSarvamKey()) {

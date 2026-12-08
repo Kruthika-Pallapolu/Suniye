@@ -14,4 +14,4 @@
 @media(max-width:620px){.history-entry{padding:15px 13px}.history-entry-head{gap:5px}.history-entry-head strong{font-size:13px}.history-entry-head time{font-size:10px}.history-route{margin:6px 0 12px;font-size:11px}.history-sections{gap:10px}.history-copy-section{padding:12px 11px}.history-copy-head{gap:4px 10px;padding-bottom:8px}.history-copy-head strong{font-size:12px}.history-copy-head span{font-size:10px}.history-copy-text{font-size:15px!important;line-height:1.75!important}.history-same{font-size:12px!important}}
 .input-guidance{max-width:360px;margin:16px 0 0;color:#69758a;font-size:13px;line-height:1.7}
 .history-note{display:block;margin-top:12px;color:#8b5a28;line-height:1.5}
-.brand-mark-image{width:36px;min-width:36px;height:32px;object-fit:contain;border-radius:0;background:transparent}
+.brand-mark-image{display:block;width:auto;min-width:0;height:40px;max-width:none;max-height:none;object-fit:contain;object-position:center;flex:0 0 auto;overflow:visible;border-radius:0;background:transparent}

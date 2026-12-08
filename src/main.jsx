@@ -3,7 +3,7 @@ import{createRoot}from'react-dom/client';
 import{AnimatePresence,motion}from'framer-motion';
 import{ArrowLeft,ArrowRight,AudioLines,Bell,Bus,Check,ChevronDown,Clock3,Headphones,MapPin,Mic,Pause,Play,Radio,RotateCcw,ShieldCheck,Square,Train,Plane,Building2,HeartPulse,Landmark,Settings,X}from'lucide-react';
 import{normalizeSarvamRealtimeEvent}from'./sarvam-realtime.js';
-import{extractHospitalCriteria,extractAnnouncementDetails,parseHospitalAnnouncement,hospitalAnnouncementMatches,matchBusAnnouncement,matchRailwayAnnouncement,matchAirportAnnouncement,matchFinancialAnnouncement,isCriticalAnnouncement,claimNotificationEvent}from'./announcement-matching.js';
+import{extractHospitalCriteria,extractAnnouncementDetails,parseHospitalAnnouncement,hospitalAnnouncementMatches,matchBusAnnouncement,isBusAlertConfigured,matchRailwayAnnouncement,matchAirportAnnouncement,matchFinancialAnnouncement,isCriticalAnnouncement,claimNotificationEvent}from'./announcement-matching.js';
 import{REALTIME_PCM_FRAME_BYTES,collectPcmFrames,linear16ToBase64,resampleToLinear16}from'./realtime-pcm.js';
 import{scheduleSelectedAlarmPattern}from'./alarm-audio.js';
 import{decideSocketRotation,VERCEL_SOCKET_FORCE_ROTATION_MS,VERCEL_SOCKET_ROTATION_MS}from'./realtime-rotation.js';
@@ -594,7 +594,7 @@ function App(){
   }
   function beginListeningSession(){
    let validation='';
-   if(env==='Bus Station'&&(!pref.bus||!pref.from||!pref.to))validation='Enter your bus number, origin, and destination so Suniye can match your route.';
+   if(env==='Bus Station'&&!isBusAlertConfigured(pref))validation='Enter your bus number and destination so Suniye can match your route.';
    else if(env==='Hospital'){const criteria=extractHospitalCriteria(hospitalPrefs);if(!hospitalPrefs.request.trim()&&!criteria.token&&!criteria.room&&!criteria.department&&!criteria.doctor)validation='Describe your hospital alert or add a token, department, doctor, or room.'}
    else if(env==='Railway Station'&&!(railwayPrefs.trainNumber.trim()||railwayPrefs.trainName.trim()))validation='Add a train number or train name to track.';
    else if(env==='Railway Station'&&!railwayPrefs.destination.trim())validation='Add your destination so unrelated trains are not matched.';

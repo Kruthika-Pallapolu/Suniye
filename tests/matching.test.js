@@ -6,6 +6,7 @@ import {
   parseHospitalAnnouncement,
   hospitalAnnouncementMatches,
   matchBusAnnouncement,
+  isBusAlertConfigured,
   parseRailwayAnnouncement,
   matchRailwayAnnouncement,
   parseAirportAnnouncement,
@@ -88,6 +89,27 @@ test('Bus 64 route matches spoken platform three and extracts Platform 3', () =>
   assert.deepEqual(result, {
     bus: '64', from: 'Nellore', to: 'Tirupati', platform: '3', matched: true, uncertain: false,
   });
+});
+
+test('Bus Station Continue requires bus and destination but accepts an optional origin', () => {
+  const withoutOrigin = { bus: '64', from: '', to: 'Tirupati' };
+  const withOrigin = { bus: '64', from: 'Nellore', to: 'Tirupati' };
+  assert.equal(isBusAlertConfigured(withoutOrigin), true);
+  assert.equal(isBusAlertConfigured(withOrigin), true);
+  assert.equal(isBusAlertConfigured({ bus: '', from: '', to: 'Tirupati' }), false);
+  assert.equal(isBusAlertConfigured({ bus: '64', from: '', to: '' }), false);
+  assert.match(appSource, /if\(env==='Bus Station'&&!isBusAlertConfigured\(pref\)\)/);
+  assert.match(appSource, /setStep\(3\);void startListeningSession\(\)/);
+});
+
+test('Bus matching accepts an omitted configured origin while still checking destination and supplied origin', () => {
+  const transcript = 'Bus number sixty four to Tirupati is arriving on platform three.';
+  const withoutOrigin = matchBusAnnouncement(transcript, { bus: '64', from: '', to: 'Tirupati' });
+  assert.equal(withoutOrigin.matched, true);
+  assert.equal(withoutOrigin.platform, '3');
+  assert.equal(matchBusAnnouncement(transcript, { bus: '64', from: 'Nellore', to: 'Tirupati' }).matched, true);
+  assert.equal(matchBusAnnouncement(transcript, { bus: '64', from: '', to: 'Chennai' }).matched, false);
+  assert.match(appSource, /isBusAlertConfigured\(pref\)/);
 });
 
 test('the exact final bus transcript carries Platform 3 through the existing notification field', () => {

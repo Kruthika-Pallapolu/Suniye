@@ -335,10 +335,14 @@ export function matchBusAnnouncement(text, preference = {}, analysisError = '') 
   const busMatch = Boolean(expectedBus && parsed.bus === expectedBus && busValues.every(value => value === expectedBus));
   const fromValues = candidates.map(candidate => candidate.from).filter(Boolean);
   const toValues = candidates.map(candidate => candidate.to).filter(Boolean);
-  const originMismatch = Boolean(preference.from && fromValues.some(value => !exactOrUnspecifiedPreference(preference.from, value)));
+  const originMismatch = Boolean(preference.from && fromValues.length && fromValues.some(value => !exactOrUnspecifiedPreference(preference.from, value)));
   const routeMismatch = Boolean(preference.to && toValues.some(value => !exactOrUnspecifiedPreference(preference.to, value)));
   const uncertain = Boolean(busMatch && !originMismatch && !routeMismatch && preference.to && !toValues.length || busMatch && analysisError);
   return { ...parsed, matched: busMatch && !originMismatch && !routeMismatch && !uncertain, uncertain };
+}
+
+export function isBusAlertConfigured(preference = {}) {
+  return Boolean(String(preference.bus || '').trim() && String(preference.to || '').trim());
 }
 
 function normalizedWords(value) {

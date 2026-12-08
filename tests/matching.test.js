@@ -30,16 +30,17 @@ test('Hospital token matches when announcement omits the department', () => {
   assert.equal(hospitalAnnouncementMatches('Token number 42, please proceed.', hospitalAlert), true);
 });
 
-test('Hospital matcher normalizes numeric and spoken English token formats', () => {
+test('Hospital primary token matches despite missing or conflicting secondary details', () => {
   const announcement = 'Patient with token forty-two, please come to the cardiology counter.';
   assert.equal(parseHospitalAnnouncement(announcement).token, '42');
   assert.equal(hospitalAnnouncementMatches(announcement, hospitalAlert), true);
-  assert.equal(hospitalAnnouncementMatches('Token 42, proceed to neurology counter.', hospitalAlert), false);
+  assert.equal(hospitalAnnouncementMatches('Token 42, proceed to neurology counter.', hospitalAlert), true);
 });
 
 test('Hospital matcher rejects unrelated tokens and conversations without a token', () => {
   assert.equal(hospitalAnnouncementMatches('Token number 24, please proceed.', hospitalAlert), false);
   assert.equal(hospitalAnnouncementMatches('Token 43, please proceed.', hospitalAlert), false);
+  assert.equal(hospitalAnnouncementMatches('Token 142, please proceed.', hospitalAlert), false);
   assert.equal(hospitalAnnouncementMatches('Please proceed to the cardiology counter.', hospitalAlert), false);
 });
 
@@ -49,7 +50,7 @@ test('Hospital alert intent accepts a number word entered in its token field', (
   assert.equal(hospitalAnnouncementMatches('Token 42, cardiology department.', criteria), true);
 });
 
-test('exact Lilliput token 42 room 9 announcement matches the configured Hospital alert', () => {
+test('exact Lilliput token 42 room 9 announcement matches by token even when doctor conflicts', () => {
   const alert = extractHospitalCriteria({
     request: 'Alert me when token 42 with doctor name of Lilliput is called in the Cardiology department at room 9.',
     token: 'Token 42',
@@ -65,17 +66,17 @@ test('exact Lilliput token 42 room 9 announcement matches the configured Hospita
   });
   assert.equal(hospitalAnnouncementMatches(transcript, alert), true);
   assert.equal(hospitalAnnouncementMatches([transcript, 'Token 42 is announced.'], alert), true);
-  assert.equal(hospitalAnnouncementMatches([transcript, 'Token 42 with doctor Ada is announced to room 9.'], alert), false);
+  assert.equal(hospitalAnnouncementMatches([transcript, 'Token 42 with doctor Ada is announced to room 9.'], alert), true);
 });
 
-test('configured Hospital doctor and room reject incorrect spoken details', () => {
+test('Hospital token remains decisive when configured doctor or room differs', () => {
   const alert = extractHospitalCriteria({ token: '42', doctor: 'Dr. Lilliput', room: 'Room nine' });
   assert.equal(hospitalAnnouncementMatches(
     'Token 42 with the doctor name of Ada is announced to come to room number nine.', alert,
-  ), false);
+  ), true);
   assert.equal(hospitalAnnouncementMatches(
     'Token 42 with the doctor name of Lilliput is announced to come to room number eight.', alert,
-  ), false);
+  ), true);
   assert.equal(hospitalAnnouncementMatches(
     'Token 43 with the doctor name of Lilliput is announced to come to room number nine.', alert,
   ), false);
@@ -102,13 +103,13 @@ test('Bus Station Continue requires bus and destination but accepts an optional 
   assert.match(appSource, /setStep\(3\);void startListeningSession\(\)/);
 });
 
-test('Bus matching accepts an omitted configured origin while still checking destination and supplied origin', () => {
+test('Bus matching uses the bus number even when route information is missing or conflicts', () => {
   const transcript = 'Bus number sixty four to Tirupati is arriving on platform three.';
   const withoutOrigin = matchBusAnnouncement(transcript, { bus: '64', from: '', to: 'Tirupati' });
   assert.equal(withoutOrigin.matched, true);
   assert.equal(withoutOrigin.platform, '3');
   assert.equal(matchBusAnnouncement(transcript, { bus: '64', from: 'Nellore', to: 'Tirupati' }).matched, true);
-  assert.equal(matchBusAnnouncement(transcript, { bus: '64', from: '', to: 'Chennai' }).matched, false);
+  assert.equal(matchBusAnnouncement(transcript, { bus: '64', from: '', to: 'Chennai' }).matched, true);
   assert.match(appSource, /isBusAlertConfigured\(pref\)/);
 });
 
@@ -129,11 +130,12 @@ test('Bus matching extracts digit platforms and leaves missing platforms empty',
   assert.equal(matchBusAnnouncement('Bus 64 from Nellore to Tirupati is arriving.', preferences).platform, '');
 });
 
-test('Bus matching rejects wrong buses and either wrong route endpoint', () => {
+test('Bus matching rejects a wrong primary bus number but ignores route conflicts', () => {
   const preferences = { bus: '64', from: 'Nellore', to: 'Tirupati' };
   assert.equal(matchBusAnnouncement('Bus 63 from Nellore to Tirupati platform 3.', preferences).matched, false);
-  assert.equal(matchBusAnnouncement('Bus 64 from Chennai to Tirupati platform 3.', preferences).matched, false);
-  assert.equal(matchBusAnnouncement('Bus 64 from Nellore to Vijayawada platform 3.', preferences).matched, false);
+  assert.equal(matchBusAnnouncement('Bus 64 from Chennai to Tirupati platform 3.', preferences).matched, true);
+  assert.equal(matchBusAnnouncement('Bus 64 from Nellore to Vijayawada platform 3.', preferences).matched, true);
+  assert.equal(matchBusAnnouncement('Bus 164 from Nellore to Tirupati platform 3.', preferences).matched, false);
 });
 
 test('same finalized bus event dedupes once, but a new identical final event can alert again', () => {
@@ -179,7 +181,7 @@ test('only final Saaras transcripts reach matching and a true match invokes the 
   assert.match(appSource, /localStorage\.setItem\('suniye\.alarm-sound',alarmSoundId\)/);
 });
 
-test('Railway matches the exact train and destination, extracts platform, and rejects conflicts', () => {
+test('Railway primary train number matches without route or platform requirements', () => {
   const alert = { trainNumber: '12603', boardingStation: 'Nellore', destination: 'Chennai' };
   const announcement = 'Train number 12603 to Chennai will arrive on platform number 2.';
   assert.deepEqual(parseRailwayAnnouncement(announcement), {
@@ -188,10 +190,11 @@ test('Railway matches the exact train and destination, extracts platform, and re
   assert.equal(matchRailwayAnnouncement(announcement, alert).matched, true);
   assert.equal(matchRailwayAnnouncement('Train number 12604 to Chennai platform 2.', alert).matched, false);
   assert.equal(parseRailwayAnnouncement('Train number one two six zero three to Chennai will arrive on platform two.').trainNumber, '12603');
-  assert.equal(matchRailwayAnnouncement('A conversation mentioned train 12603 to Chennai.', alert).matched, false);
-  assert.equal(matchRailwayAnnouncement('Train number 12603 to Bengaluru platform 2.', alert).matched, false);
-  assert.equal(matchRailwayAnnouncement('Train number 12603 from Vijayawada to Chennai platform 2.', alert).matched, false);
-  assert.equal(matchRailwayAnnouncement('Train number 12603 to Chennai platform 3.', { ...alert, platform: '2' }).matched, false);
+  assert.equal(matchRailwayAnnouncement('A conversation mentioned train 12603 to Chennai.', alert).matched, true);
+  assert.equal(matchRailwayAnnouncement('Train number 12603 to Bengaluru platform 2.', alert).matched, true);
+  assert.equal(matchRailwayAnnouncement('Train number 12603 from Vijayawada to Chennai platform 2.', alert).matched, true);
+  assert.equal(matchRailwayAnnouncement('Train number 12603 to Chennai platform 3.', { ...alert, platform: '2' }).matched, true);
+  assert.equal(matchRailwayAnnouncement('Train number 126030 to Chennai platform 2.', alert).matched, false);
 });
 
 test('Railway matches the reported spoken train number, aliased city, route, name, and platform', () => {
@@ -203,8 +206,8 @@ test('Railway matches the reported spoken train number, aliased city, route, nam
   assert.equal(matchRailwayAnnouncement(announcement, alert).matched, true);
   assert.equal(matchRailwayAnnouncement(announcement, { ...alert, destination: 'Bengaluru' }).matched, true);
   assert.equal(matchRailwayAnnouncement(announcement, { ...alert, trainNumber: '124' }).matched, false);
-  assert.equal(matchRailwayAnnouncement(announcement, { ...alert, trainName: 'Other Express' }).matched, false);
-  assert.equal(matchRailwayAnnouncement(announcement, { ...alert, boardingStation: 'Vijayawada' }).matched, false);
+  assert.equal(matchRailwayAnnouncement(announcement, { ...alert, trainName: 'Other Express' }).matched, true);
+  assert.equal(matchRailwayAnnouncement(announcement, { ...alert, boardingStation: 'Vijayawada' }).matched, true);
   assert.equal(matchRailwayAnnouncement('Train number 1 2 3 to Bengaluru is arriving on platform 3.', alert).matched, true);
 });
 
@@ -215,7 +218,7 @@ test('Railway exact Telugu-translation session transcript matches Train 123 to C
     trainNumber: '123', trainName: '', origin: '', destination: 'Chennai', platform: '5', status: 'platform-update',
   });
   assert.equal(matchRailwayAnnouncement(transcript, alert).matched, true);
-  assert.equal(matchRailwayAnnouncement('The train one two three, which destination is Bengaluru, is arriving on the platform five.', alert).matched, false);
+  assert.equal(matchRailwayAnnouncement('The train one two three, which destination is Bengaluru, is arriving on the platform five.', alert).matched, true);
   assert.equal(matchRailwayAnnouncement('The train one two four, which destination is Chennai, is arriving on the platform five.', alert).matched, false);
   assert.equal(matchRailwayAnnouncement(['The train one two three, which destination is Chennai, is arriving on the platform five.', 'రైలు చెన్నైకి చేరుకుంటోంది'], alert).matched, true);
 });
@@ -231,7 +234,7 @@ test('Railway repeated finalized matching announcements remain eligible as new e
   assert.equal(claimNotificationEvent(seen, { ...first, segmentId: 41 }), true);
 });
 
-test('Airport matches AI 563 to Hyderabad, extracts gate 5, and rejects wrong flights or destinations', () => {
+test('Airport primary flight matches despite secondary detail conflicts and rejects a wrong flight', () => {
   const alert = { flightNumber: 'AI 563', airline: 'Air India', destination: 'Hyderabad', context: 'departure' };
   const announcement = 'Passengers travelling on Air India flight AI 563 to Hyderabad, please proceed to boarding gate number 5.';
   assert.deepEqual(parseAirportAnnouncement(announcement), {
@@ -239,15 +242,16 @@ test('Airport matches AI 563 to Hyderabad, extracts gate 5, and rejects wrong fl
   });
   assert.equal(matchAirportAnnouncement(announcement, alert).matched, true);
   assert.equal(matchAirportAnnouncement('Flight AI five six three to Hyderabad is boarding at gate five.', alert).matched, true);
-  assert.equal(matchAirportAnnouncement('Flight AI 563 to Chennai, proceed to gate 5.', alert).matched, false);
+  assert.equal(matchAirportAnnouncement('Flight AI 563 to Chennai, proceed to gate 5.', alert).matched, true);
   assert.equal(matchAirportAnnouncement('Flight AI 564 to Hyderabad, proceed to gate 5.', alert).matched, false);
-  assert.equal(matchAirportAnnouncement(announcement, { ...alert, airline: 'Emirates' }).matched, false);
+  assert.equal(matchAirportAnnouncement(announcement, { ...alert, airline: 'Emirates' }).matched, true);
   assert.equal(matchAirportAnnouncement('Flight AI 563 to Hyderabad has arrived.', { ...alert, context: 'arrival' }).matched, true);
   const baggage = 'Passengers on flight AI 563 to Hyderabad may collect their baggage at carousel 4.';
   assert.equal(parseAirportAnnouncement(baggage).status, 'baggage');
   assert.equal(matchAirportAnnouncement(baggage, { ...alert, context: 'arrival' }).matched, true);
-  assert.equal(matchAirportAnnouncement(baggage, alert).matched, false);
-  assert.equal(matchAirportAnnouncement(announcement, { ...alert, context: 'arrival' }).matched, false);
+  assert.equal(matchAirportAnnouncement(baggage, alert).matched, true);
+  assert.equal(matchAirportAnnouncement(announcement, { ...alert, context: 'arrival' }).matched, true);
+  assert.equal(matchAirportAnnouncement('Flight AI 5630 to Hyderabad is boarding.', alert).matched, false);
 });
 
 test('Airport matches CL two to Bangalore by default without treating a platform as a gate', () => {
@@ -261,11 +265,11 @@ test('Airport matches CL two to Bangalore by default without treating a platform
   assert.equal(matchAirportAnnouncement('The flight C L two going to Bangalore is arriving.', alert).matched, true);
   assert.equal(matchAirportAnnouncement('The flight C L 2 going to Bangalore is arriving.', alert).matched, true);
   assert.equal(matchAirportAnnouncement('The flight CL three going to Bangalore is arriving.', alert).matched, false);
-  assert.equal(matchAirportAnnouncement('The flight CL two going to Hyderabad is arriving.', alert).matched, false);
+  assert.equal(matchAirportAnnouncement('The flight CL two going to Hyderabad is arriving.', alert).matched, true);
   assert.equal(matchAirportAnnouncement('The flight CL two going to Bangalore is arriving.', { ...alert, destination: 'Bengaluru' }).matched, true);
   assert.equal(matchAirportAnnouncement('The flight CL two going to Bengaluru is arriving.', alert).matched, true);
   assert.equal(matchAirportAnnouncement([announcement, 'విమానం బెంగళూరుకు చేరుకుంటోంది'], alert).matched, true);
-  assert.equal(matchAirportAnnouncement(announcement, { ...alert, context: 'departure' }).matched, false);
+  assert.equal(matchAirportAnnouncement(announcement, { ...alert, context: 'departure' }).matched, true);
   assert.equal(matchAirportAnnouncement('The flight CL two going to Bangalore is arriving at gate number five.', alert).gate, '5');
   assert.match(appSource, /\{flightNumber:'',airline:'',destination:'',context:'any'\}/);
   assert.match(appSource, /matchAirportAnnouncement\(\[item\.text,matchingText\],airportPrefs\)/);
@@ -282,7 +286,24 @@ test('Airport independently finalized repeats remain eligible for separate alert
   assert.equal(claimNotificationEvent(seen, { ...first, segmentId: 89 }), true);
 });
 
-test('Airport departure wording matches only selected context and keeps platform distinct from gate', () => {
+test('primary identifiers match exactly without secondary details or substring collisions', () => {
+  assert.equal(matchBusAnnouncement('Bus 64 is announced.', { bus: '64', from: 'Nellore', to: 'Tirupati' }).matched, true);
+  assert.equal(matchBusAnnouncement('Bus 164 is announced.', { bus: '64' }).matched, false);
+
+  assert.equal(matchRailwayAnnouncement('Train one two six zero three.', { trainNumber: '12603', destination: 'Chennai', platform: '2' }).matched, true);
+  assert.equal(matchRailwayAnnouncement('Train 126030.', { trainNumber: '12603' }).matched, false);
+
+  assert.equal(matchAirportAnnouncement('Flight AI six zero two.', { flightNumber: 'AI 602', airline: 'Air India', destination: 'Chennai', context: 'departure' }).matched, true);
+  assert.equal(matchAirportAnnouncement('Flight AI 6020.', { flightNumber: 'AI602' }).matched, false);
+
+  assert.equal(hospitalAnnouncementMatches('Token forty-two.', { request: 'Alert me for token 42 in cardiology, with Dr. Lee in room 9.' }), true);
+  assert.equal(hospitalAnnouncementMatches('Token 142.', { token: '42' }), false);
+
+  assert.equal(matchFinancialAnnouncement('Application two hundred five.', { applicationNumber: '205', department: 'Revenue', counter: '3' }, 'government').matched, true);
+  assert.equal(matchFinancialAnnouncement('Application 1205.', { applicationNumber: '205' }, 'government').matched, false);
+});
+
+test('Airport departure wording is extracted while context does not gate a matching flight', () => {
   const alert = { flightNumber: 'CL 2', destination: 'Bangalore' };
   const phrases = ['is departing', 'has departed', 'is taking off', 'is leaving', 'is being departed from the platform five'];
   for (const phrase of phrases) {
@@ -290,7 +311,7 @@ test('Airport departure wording matches only selected context and keeps platform
     assert.equal(parseAirportAnnouncement(text).status, 'departure', text);
     assert.equal(matchAirportAnnouncement(text, { ...alert, context: 'any' }).matched, true, text);
     assert.equal(matchAirportAnnouncement(text, { ...alert, context: 'departure' }).matched, true, text);
-    assert.equal(matchAirportAnnouncement(text, { ...alert, context: 'arrival' }).matched, false, text);
+    assert.equal(matchAirportAnnouncement(text, { ...alert, context: 'arrival' }).matched, true, text);
   }
   const platformText = 'Flight CL two going to Bangalore is being departed from the platform five.';
   assert.equal(parseAirportAnnouncement(platformText).gate, '');
@@ -315,7 +336,7 @@ test('Airport preserves platform, gate, status and flight details from the origi
   assert.match(appSource, /item\.platform&&item\.gate\?'PLATFORM · GATE'/);
 });
 
-test('Bank token and optional service/counter constraints normalize spoken numbers', () => {
+test('Bank token is decisive despite missing or conflicting optional details', () => {
   const alert = { token: 'forty two', service: 'Account Services' };
   const announcement = 'Token number forty-two for Account Services, please proceed to counter number six.';
   assert.deepEqual(parseFinancialAnnouncement(announcement, 'bank'), {
@@ -324,16 +345,16 @@ test('Bank token and optional service/counter constraints normalize spoken numbe
   assert.equal(matchFinancialAnnouncement(announcement, alert, 'bank').matched, true);
   assert.equal(matchFinancialAnnouncement('Token number 24, please proceed to counter 6.', alert, 'bank').matched, false);
   assert.equal(parseFinancialAnnouncement('Token four two, please proceed to counter six.', 'bank').token, '42');
-  assert.equal(matchFinancialAnnouncement('Token 42 was mentioned during a meeting.', alert, 'bank').matched, false);
-  assert.equal(matchFinancialAnnouncement('Token 42 for Loan Services, proceed to counter 6.', alert, 'bank').matched, false);
-  assert.equal(matchFinancialAnnouncement('Token 42 for Account Services, proceed to counter 7.', { ...alert, counter: '6' }, 'bank').matched, false);
+  assert.equal(matchFinancialAnnouncement('Token 42 was mentioned during a meeting.', alert, 'bank').matched, true);
+  assert.equal(matchFinancialAnnouncement('Token 42 for Loan Services, proceed to counter 6.', alert, 'bank').matched, true);
+  assert.equal(matchFinancialAnnouncement('Token 42 for Account Services, proceed to counter 7.', { ...alert, counter: '6' }, 'bank').matched, true);
   assert.equal(parseFinancialAnnouncement('Token 42, proceed to counter is number three.', 'bank').counter, '3');
   const source = 'Token 42, please proceed to counter number six.';
   const translationWithoutCounter = 'Token 42, please come forward.';
   const translatedMatch = matchFinancialAnnouncement([source, translationWithoutCounter], { token: '42' }, 'bank');
   assert.equal(translatedMatch.matched, true);
   assert.equal(translatedMatch.counter, '6');
-  assert.equal(matchFinancialAnnouncement([source, translationWithoutCounter], { token: '42', counter: '5' }, 'bank').matched, false);
+  assert.equal(matchFinancialAnnouncement([source, translationWithoutCounter], { token: '42', counter: '5' }, 'bank').matched, true);
   assert.equal(parseFinancialAnnouncement('Token 42, proceed to counter six.', 'bank').counter, '6');
 });
 
@@ -344,7 +365,8 @@ test('Bank Telugu counter words are extracted from the original transcript and k
   assert.equal(parsed.counter, '3');
   assert.equal(matchFinancialAnnouncement(original, { token: '56', counter: '3' }, 'bank').matched, true);
   assert.equal(matchFinancialAnnouncement(original, { token: '55', counter: '3' }, 'bank').matched, false);
-  assert.equal(matchFinancialAnnouncement(original, { token: '56', counter: '4' }, 'bank').matched, false);
+  assert.equal(matchFinancialAnnouncement(original, { token: '56', counter: '4' }, 'bank').matched, true);
+  assert.equal(matchFinancialAnnouncement('టోకెన్ 156 ప్రకటించారు.', { token: '56' }, 'bank').matched, false);
 
   const variants = [
     ['కౌంటర్ నంబర్ మూడు', '3'],
@@ -441,7 +463,7 @@ test('shared extraction uses original fields first and translations only to fill
   assert.equal(office.counter, '3');
 });
 
-test('Government application matching checks department, counter, and spoken identifiers', () => {
+test('Government application number is primary; department and counter remain display details', () => {
   const alert = { applicationNumber: 'two hundred five', department: 'Revenue', counter: '3' };
   const announcement = 'Application number 205, please report to the Revenue Department, counter number 3.';
   assert.deepEqual(parseFinancialAnnouncement(announcement, 'government'), {
@@ -450,8 +472,9 @@ test('Government application matching checks department, counter, and spoken ide
   assert.equal(matchFinancialAnnouncement(announcement, alert, 'government').matched, true);
   assert.equal(matchFinancialAnnouncement('Application number 206, Revenue Department, counter 3.', alert, 'government').matched, false);
   assert.equal(parseFinancialAnnouncement('Application two zero five, please report to Revenue Department counter three.', 'government').applicationNumber, '205');
-  assert.equal(matchFinancialAnnouncement('Application 205, Transport Department, counter 3.', alert, 'government').matched, false);
-  assert.equal(matchFinancialAnnouncement('Application 205, Revenue Department, counter 4.', alert, 'government').matched, false);
+  assert.equal(matchFinancialAnnouncement('Application 205, Transport Department, counter 3.', alert, 'government').matched, true);
+  assert.equal(matchFinancialAnnouncement('Application 205, Revenue Department, counter 4.', alert, 'government').matched, true);
+  assert.equal(matchFinancialAnnouncement('Application 1205, Revenue Department, counter 3.', alert, 'government').matched, false);
   assert.equal(matchFinancialAnnouncement('Application 205, please report to the Revenue Department, room 9, counter 3.', { ...alert, room: '9' }, 'government').matched, true);
 });
 

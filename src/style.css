@@ -15,3 +15,4 @@
 .input-guidance{max-width:360px;margin:16px 0 0;color:#69758a;font-size:13px;line-height:1.7}
 .history-note{display:block;margin-top:12px;color:#8b5a28;line-height:1.5}
 .brand-mark-image{display:block;width:auto;min-width:0;height:40px;max-width:none;max-height:none;object-fit:contain;object-position:center;flex:0 0 auto;overflow:visible;border:0;border-radius:0;outline:0;box-shadow:none;background:transparent}
+@media(max-width:620px){.mic-stage .wave-left{left:40px;transform:translateX(-100%)}.mic-stage .wave-right{right:40px;transform:translateX(100%)}.mic-stage .wave i{width:3px;background:#526eae;filter:drop-shadow(0 0 2px rgba(49,82,153,.2))}}

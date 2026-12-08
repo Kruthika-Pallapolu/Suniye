@@ -290,30 +290,11 @@ export function parseHospitalAnnouncement(text) {
 
 export function hospitalAnnouncementMatches(text, criteria = {}) {
   const texts = (Array.isArray(text) ? text : [text]).filter(value => typeof value === 'string' && value.trim());
-  const normalizedTexts = texts.map(value => ` ${(value.toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ')} `);
-  const contains = value => !value || normalizedTexts.some(normalized => normalized.includes(` ${(String(value).toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ')} `));
-  const hasCriteria = Boolean(criteria.token || criteria.room || criteria.department || criteria.doctor);
-  if (!hasCriteria) return false;
-
+  const expectedToken = normalizeIdentifier(extractHospitalCriteria(criteria).token, /token/i);
+  if (!expectedToken) return false;
   const announcements = texts.map(parseHospitalAnnouncement);
-  const sameNumber = (actual, expected) => !expected || Boolean(actual && Number(actual) === Number(expected));
-  const tokenValues = announcements.map(item => item.token).filter(Boolean);
-  const roomValues = announcements.map(item => item.room).filter(Boolean);
-  const tokenMatch = !criteria.token || tokenValues.some(value => sameNumber(value, criteria.token))
-    && tokenValues.every(value => sameNumber(value, criteria.token));
-  const roomMatch = !criteria.room || roomValues.some(value => sameNumber(value, criteria.room))
-    && roomValues.every(value => sameNumber(value, criteria.room));
-  const normalizedDoctor = normalizeDoctor(criteria.doctor);
-  const announcedDoctors = announcements.map(item => normalizeDoctor(item.doctor)).filter(Boolean);
-  const doctorMatch = !normalizedDoctor || contains(normalizedDoctor)
-    && announcedDoctors.every(value => value === normalizedDoctor);
-  // Department is a useful disambiguator when spoken, but announcements often omit it.
-  // In that case a matching configured token remains sufficient. Explicit other departments do not match.
-  const normalizedDepartment = normalizeDepartment(criteria.department);
-  const announcedDepartments = announcements.map(item => normalizeDepartment(item.department)).filter(Boolean);
-  const departmentMatch = !normalizedDepartment || contains(normalizedDepartment) || !announcedDepartments.length;
-  const departmentHasConflict = Boolean(normalizedDepartment && announcedDepartments.some(value => value !== normalizedDepartment));
-  return tokenMatch && roomMatch && departmentMatch && !departmentHasConflict && doctorMatch;
+  const tokenValues = announcements.map(item => item.token).filter(Boolean).map(value => normalizeIdentifier(value, /token/i));
+  return primaryIdentifierMatches(expectedToken, tokenValues);
 }
 
 export function parseBusAnnouncement(text) {
@@ -332,13 +313,17 @@ export function matchBusAnnouncement(text, preference = {}, analysisError = '') 
   const parsed = { bus: first('bus'), from: first('from'), to: first('to'), platform: first('platform') };
   const busValues = candidates.map(candidate => candidate.bus).filter(Boolean);
   const expectedBus = normalizeIdentifier(preference.bus, /bus/i);
-  const busMatch = Boolean(expectedBus && parsed.bus === expectedBus && busValues.every(value => value === expectedBus));
-  const fromValues = candidates.map(candidate => candidate.from).filter(Boolean);
-  const toValues = candidates.map(candidate => candidate.to).filter(Boolean);
-  const originMismatch = Boolean(preference.from && fromValues.length && fromValues.some(value => !exactOrUnspecifiedPreference(preference.from, value)));
-  const routeMismatch = Boolean(preference.to && toValues.some(value => !exactOrUnspecifiedPreference(preference.to, value)));
-  const uncertain = Boolean(busMatch && !originMismatch && !routeMismatch && preference.to && !toValues.length || busMatch && analysisError);
-  return { ...parsed, matched: busMatch && !originMismatch && !routeMismatch && !uncertain, uncertain };
+  const busMatch = primaryIdentifierMatches(expectedBus, busValues.map(value => normalizeIdentifier(value, /bus/i)));
+  return { ...parsed, matched: busMatch, uncertain: false };
+}
+
+function primaryIdentifierMatches(expected, observedValues) {
+  // Require a complete labeled identifier and exact normalized equality. All
+  // other extracted announcement fields are retained for display, never gates.
+  const expectedValue = String(expected || '').trim();
+  const observed = (Array.isArray(observedValues) ? observedValues : [observedValues])
+    .map(value => String(value || '').trim()).filter(Boolean);
+  return Boolean(expectedValue && observed.length && observed.every(value => value === expectedValue));
 }
 
 export function isBusAlertConfigured(preference = {}) {
@@ -353,7 +338,7 @@ function normalizedWords(value) {
 
 function normalizeIdentifier(value, labelPattern) {
   const raw = String(value || '').trim();
-  const label = raw.match(/^\s*(?:train|application|file|case|token)\s*(?:number|no\.?|#)?\s*/i);
+  const label = raw.match(/^\s*(?:bus|route|train|application|file|case|token)\s*(?:number|no\.?|#)?\s*/i);
   const valueWithoutLabel = label ? raw.slice(label[0].length) : raw;
   return numberFromWords(valueWithoutLabel) || (/^\d+$/.test(valueWithoutLabel) ? String(Number(valueWithoutLabel)) : valueWithoutLabel);
 }
@@ -379,13 +364,6 @@ function labeledNumberValues(text, labelPattern) {
     }
     return numberFromWords(words.join(' '));
   }).filter(Boolean);
-}
-
-function exactOrUnspecifiedPreference(expected, actual) {
-  if (!expected) return true;
-  if (!actual) return false;
-  const left = normalizedWords(expected), right = normalizedWords(actual);
-  return left === right || right.includes(left);
 }
 
 function parsedRoute(text, destinationPattern = /\b(?:to\s+|destination\s+(?:is|:)\s+)([\p{L}\p{N}][\p{L}\p{N} .'-]*?)(?=\s+(?:will|is|arriv|depart|board|please|proceed|at|on|from|with|name(?:d)?|platform)\b|[,.]|$)/iu) {
@@ -416,22 +394,11 @@ export function matchRailwayAnnouncement(text, preferences = {}) {
   const parsed = Object.fromEntries(fields.map(field => [field, parsedCandidates.find(candidate => candidate.parsed[field])?.parsed[field] || '']));
   parsed.status = parsedCandidates.find(candidate => candidate.parsed.status !== 'instruction')?.parsed.status || 'instruction';
   const expectedNumber = normalizeIdentifier(preferences.trainNumber, /train/i);
-  const expectedName = normalizedWords(preferences.trainName);
   const trainNumberPattern = /\btrain\s*(?:number|no\.?|#)?\s*|ट्रेन(?:\s*(?:नंबर|क्रमांक))?\s*|రైలు(?:\s*(?:నంబర్|సంఖ్య))?\s*|ரயில்(?:\s*(?:எண்|நம்பர்))?\s*|ರೈಲು(?:\s*(?:ನಂಬರ್|ಸಂಖ್ಯೆ))?\s*|ട്രെയിൻ(?:\s*(?:നമ്പർ|നമ്പര്))?\s*/iu;
-  const trainNumbers = parsedCandidates.flatMap(candidate => [candidate.parsed.trainNumber, ...labeledNumberValues(candidate.transcript, trainNumberPattern)]).filter(Boolean);
-  const destinationValues = parsedCandidates.map(candidate => candidate.parsed.destination).filter(Boolean);
-  const originValues = parsedCandidates.map(candidate => candidate.parsed.origin).filter(Boolean);
-  const nameValues = parsedCandidates.map(candidate => candidate.parsed.trainName).filter(Boolean);
-  const platformValues = parsedCandidates.map(candidate => candidate.parsed.platform).filter(Boolean);
-  const identifierExpected = Boolean(expectedNumber || expectedName);
-  const numberMatch = !expectedNumber || Boolean(trainNumbers.length && trainNumbers.every(value => value === expectedNumber));
-  const nameMatch = !expectedName || Boolean(nameValues.length && nameValues.every(value => normalizedWords(value) === expectedName));
-  const destinationMatch = !preferences.destination || Boolean(destinationValues.length && destinationValues.every(value => exactOrUnspecifiedPreference(preferences.destination, value)));
-  const stationMatch = !preferences.boardingStation || !originValues.length || originValues.every(value => exactOrUnspecifiedPreference(preferences.boardingStation, value));
-  const platformMatch = !preferences.platform || Boolean(platformValues.length && platformValues.every(value => value === numberValue(preferences.platform, 'room')));
-  const relevantNotice = parsedCandidates.some(candidate => candidate.parsed.status !== 'instruction');
-  const matched = relevantNotice && identifierExpected && numberMatch && nameMatch && destinationMatch && stationMatch && platformMatch;
-  return { ...parsed, matched, reason: matched ? 'train-and-route-match' : 'train-or-route-mismatch' };
+  const trainNumbers = parsedCandidates.flatMap(candidate => [candidate.parsed.trainNumber, ...labeledNumberValues(candidate.transcript, trainNumberPattern)])
+    .filter(Boolean).map(value => normalizeIdentifier(value, /train/i));
+  const matched = primaryIdentifierMatches(expectedNumber, trainNumbers);
+  return { ...parsed, matched, reason: matched ? 'train-number-match' : 'train-number-mismatch' };
 }
 
 function normalizeFlightCode(value) {
@@ -479,21 +446,8 @@ export function matchAirportAnnouncement(text, preferences = {}) {
   parsed.status = candidates.find(candidate => candidate.parsed.status !== 'instruction')?.parsed.status || 'instruction';
   const expectedFlight = normalizeFlightCode(preferences.flightNumber);
   const mentionedFlights = candidates.map(candidate => candidate.parsed.flightNumber).filter(Boolean);
-  const flightMatch = Boolean(expectedFlight && mentionedFlights.length && mentionedFlights.every(value => value === expectedFlight));
-  const destinations = candidates.map(candidate => candidate.parsed.destination).filter(Boolean);
-  const destinationMatch = !preferences.destination || Boolean(destinations.length && destinations.every(value => exactOrUnspecifiedPreference(preferences.destination, value)));
-  const airlineExpected = normalizedWords(preferences.airline), airlineActual = normalizedWords(parsed.airline);
-  const airlineCodes = { 'air india': 'AI', indigo: '6E', vistara: 'UK', spicejet: 'SG', 'akasa air': 'QP', airasia: 'I5', emirates: 'EK', 'qatar airways': 'QR', etihad: 'EY', lufthansa: 'LH', 'british airways': 'BA' };
-  const airlineMatch = !airlineExpected || (airlineActual
-    ? airlineActual === airlineExpected
-    : Boolean(airlineCodes[airlineExpected] && parsed.flightNumber.startsWith(airlineCodes[airlineExpected])));
-  const context = String(preferences.context || 'any').toLowerCase();
-  const contextMatch = context === 'any' || (context === 'arrival'
-    ? ['arrival', 'baggage'].includes(parsed.status)
-    : ['boarding', 'final-boarding', 'gate-update', 'departure', 'delayed', 'cancelled'].includes(parsed.status));
-  const relevantNotice = parsed.status !== 'instruction';
-  const matched = relevantNotice && flightMatch && destinationMatch && airlineMatch && contextMatch;
-  return { ...parsed, matched, reason: matched ? 'flight-and-destination-match' : 'flight-or-destination-mismatch' };
+  const matched = primaryIdentifierMatches(expectedFlight, mentionedFlights.map(normalizeFlightCode));
+  return { ...parsed, matched, reason: matched ? 'flight-number-match' : 'flight-number-mismatch' };
 }
 
 export function parseFinancialAnnouncement(text, kind = 'bank') {
@@ -539,29 +493,15 @@ export function matchFinancialAnnouncement(text, preferences = {}, kind = 'bank'
   const transcripts = [...new Set((Array.isArray(text) ? text : [text]).filter(value => typeof value === 'string' && value.trim()))];
   const candidates = transcripts.map(transcript => parseFinancialAnnouncementText(transcript, kind));
   const government = kind === 'government';
-  const actualNumber = government ? parsed.applicationNumber : parsed.token;
   const expectedNumber = normalizeIdentifier(government ? preferences.applicationNumber || preferences.token : preferences.token, /token/i);
   const numberPattern = government
     ? /\b(?:application|file|case|token)(?:\s+(?:number|no\.?|#))?\s*/i
     : /\btoken(?:\s+(?:number|no\.?|#))?\s*/i;
   const foundNumbers = candidates.map(candidate => government ? candidate.applicationNumber : candidate.token).filter(Boolean);
   const labeledNumbers = transcripts.flatMap(transcript => labeledNumberValues(transcript, numberPattern));
-  const identifierValues = [...foundNumbers, ...labeledNumbers];
-  const identifierMatch = Boolean(expectedNumber && actualNumber === expectedNumber && identifierValues.length && identifierValues.every(value => value === expectedNumber));
-  const departmentExpected = normalizedWords(preferences.department), departmentValues = candidates.map(candidate => normalizedWords(candidate.department)).filter(Boolean);
-  const serviceExpected = normalizedWords(preferences.service), serviceValues = candidates.map(candidate => normalizedWords(candidate.service)).filter(Boolean);
-  const departmentMatch = !departmentExpected || !departmentValues.length || departmentValues.every(value => value === departmentExpected || value.includes(departmentExpected));
-  const serviceMatch = !serviceExpected || !serviceValues.length || serviceValues.every(value => value === serviceExpected || value.includes(serviceExpected));
-  const counterValues = candidates.map(candidate => candidate.counter).filter(Boolean);
-  const platformValues = candidates.map(candidate => candidate.platform).filter(Boolean);
-  const roomValues = candidates.map(candidate => candidate.room).filter(Boolean);
-  const counterExpected = preferences.counter ? numberValue(preferences.counter, 'room') : '';
-  const roomExpected = preferences.room ? numberValue(preferences.room, 'room') : '';
-  const counterMatch = !counterExpected || Boolean(counterValues.length && counterValues.every(value => value === counterExpected));
-  const roomMatch = !roomExpected || Boolean(roomValues.length && roomValues.every(value => value === roomExpected));
-  const relevantNotice = parsed.status !== 'instruction';
-  const matched = relevantNotice && identifierMatch && departmentMatch && serviceMatch && counterMatch && roomMatch;
-  return { ...parsed, matched, reason: matched ? 'identifier-and-service-match' : 'identifier-or-service-mismatch' };
+  const identifierValues = [...foundNumbers, ...labeledNumbers].map(value => normalizeIdentifier(value, /token/i));
+  const matched = primaryIdentifierMatches(expectedNumber, identifierValues);
+  return { ...parsed, matched, reason: matched ? 'primary-identifier-match' : 'primary-identifier-mismatch' };
 }
 
 /**

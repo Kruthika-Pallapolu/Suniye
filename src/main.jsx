@@ -401,7 +401,7 @@ function App(){
     const availability=await availabilityResponse.json();
     setApiReady(Boolean(availability.sarvamConfigured));
     console.info(`[suniye] Sarvam configuration checked session=${sessionId} configured=${Boolean(availability.sarvamConfigured)} engine=${availability.engine||'unknown'}`);
-    if(!availability.sarvamConfigured)throw Error('Sarvam is not configured. Add SARVAM_API_KEY to the backend environment and restart Suniye. Live listening requires a valid Sarvam API key.');
+    if(!availability.sarvamConfigured)throw Error('Sarvam is not configured. Add SARVAM_API_KEY to the backend environment and restart Suniye; live listening requires a valid Sarvam API key.');
     setAnnouncementStatus('Sarvam is configured · requesting microphone permission…');
     const stream=await requestMicrophone(setAnnouncementStatus,sessionId,requestIsCurrent);
     if(requestId!==sessionRequestRef.current){stream.getTracks().forEach(track=>track.stop());return}
@@ -508,11 +508,12 @@ function App(){
    }
    if(!isCurrentSession())return;
    let extracted={},matched=false,uncertain=false,matchReason='no-alert-match';
+   const structuredDetails=extractAnnouncementDetails(item.text,matchingText,env,sourceLanguageCode);
    if(env==='Hospital'){
     extracted=parseHospitalAnnouncement(matchingText);
     const originalParsed=parseHospitalAnnouncement(item.text);
     matched=hospitalAnnouncementMatches([item.text,matchingText],preferences);
-    extracted={...extracted,token:extracted.token||originalParsed.token,room:extracted.room||originalParsed.room,department:extracted.department||originalParsed.department,doctor:extracted.doctor||originalParsed.doctor};
+    extracted={...extracted,token:extracted.token||originalParsed.token,room:structuredDetails.room||extracted.room,counter:structuredDetails.counter||extracted.counter,platform:structuredDetails.platform||extracted.platform,department:extracted.department||originalParsed.department,doctor:extracted.doctor||originalParsed.doctor};
     matchReason=matched?'hospital-alert-match':'hospital-alert-mismatch';
    }else if(env==='Bus Station'){
     const result=matchBusAnnouncement([item.text,matchingText],pref,analysisError);({matched,uncertain,...extracted}=result);matchReason=matched?'bus-route-match':uncertain?'bus-match-needs-route-confirmation':'bus-route-mismatch';
@@ -523,7 +524,6 @@ function App(){
    }else if(env==='Bank'||env==='Government Office'){
     const result=matchFinancialAnnouncement([item.text,matchingText],env==='Bank'?bankPrefs:governmentPrefs,env==='Bank'?'bank':'government');({matched,...extracted}=result);matchReason=result.reason;
    }
-   const structuredDetails=extractAnnouncementDetails(item.text,matchingText,env,sourceLanguageCode);
    for(const [field,value]of Object.entries(structuredDetails)){if(field==='provenance'||field==='languageCode')continue;if(value!==''&&value!==undefined&&value!==null&&!extracted[field])extracted[field]=value}
    extracted.extractionProvenance=structuredDetails.provenance;
    const critical=isCriticalAnnouncement(item.text)||isCriticalAnnouncement(matchingText);
@@ -584,7 +584,7 @@ function App(){
    }else if(item.environment==='Airport'){
     identity=`FLIGHT ${item.flightNumber||airportPrefs.flightNumber||''}`;details=<>{item.airline||airportPrefs.airline||'Flight update'} <span>·</span> {item.destination||airportPrefs.destination||'Destination'}{item.status&&item.status!=='instruction'&&<> <span>·</span> {item.status.replace(/-/g,' ')}</>}</>;locationLabel=item.platform&&item.gate?'PLATFORM · GATE':item.platform?'PLATFORM':'GATE';locationValue=item.platform&&item.gate?`${item.platform} · ${item.gate}`:item.platform||item.gate||'—';confirmation=`Flight ${item.flightNumber||airportPrefs.flightNumber||''} and destination match your preferences.`;
    }else if(item.environment==='Hospital'){
-    identity=item.token?`TOKEN ${item.token}`:'YOUR TURN';details=item.department&&item.doctor?`${item.department} · ${item.doctor}`:item.department||item.doctor||'Hospital alert';locationLabel='CONSULTATION ROOM';locationValue=item.room||'—';confirmation=item.token?`Your token${item.department?' and department':''} match your request.`:'Your hospital alert details match your request.';
+    identity=item.token?`TOKEN ${item.token}`:'YOUR TURN';details=<>{item.department&&item.doctor?`${item.department} · ${item.doctor}`:item.department||item.doctor||'Hospital alert'}{item.counter&&<> · Counter {item.counter}</>}{item.platform&&<> · Platform {item.platform}</>}</>;locationLabel=item.room?'CONSULTATION ROOM':item.counter?'COUNTER':item.platform?'PLATFORM':'LOCATION';locationValue=item.room||item.counter||item.platform||'—';confirmation=item.token?`Your token${item.department?' and department':''} match your request.`:'Your hospital alert details match your request.';
    }else if(item.environment==='Bank'){
     identity=`TOKEN ${item.token||bankPrefs.token||''}`;details=<>{item.service||bankPrefs.service||'Bank service'}{item.counter&&item.platform&&<> <span>·</span> Platform {item.platform}</>}</>;locationLabel=item.counter?'COUNTER':item.platform?'PLATFORM':'LOCATION';locationValue=item.counter||item.platform||'—';confirmation=`Bank token ${item.token||bankPrefs.token||''} matches your request.`;
    }else{
@@ -610,7 +610,7 @@ function App(){
  const stepNames=['Welcome','Choose place','Your alert','Listening','History'].map(name=>ui(name,uiLang));
  return <div className="app-shell">
   <Localized language={uiLang}>
-  <header className="topbar"><button className="brand" onClick={()=>{if(sessionRunningRef.current||state==='starting')endListeningSession('idle');setStep(0)}} aria-label="Suniye home"><img className="brand-mark-image" src="/assets/suniye-logo.png" alt=""/><span>suniye<span className="brand-dot">.</span></span></button><button className="help-link top-help-link" onClick={()=>setHelpOpen(true)}>{ui('How it works',uiLang)} <ArrowRight size={14}/></button><div className="topbar-actions"><select className="locale-picker" aria-label="Interface language" value={uiLang} onChange={e=>setUiLang(e.target.value)}>{['English','తెలుగు','हिन्दी','தமிழ்','ಕನ್ನಡ','മലയാളം','मराठी'].map(name=><option key={name}>{name}</option>)}</select><button className="help-link settings-link" onClick={()=>setSettingsOpen(true)} aria-label="Settings" title="Settings"><Settings size={17}/></button></div></header>
+  <header className="topbar"><button className="brand" onClick={()=>{if(sessionRunningRef.current||state==='starting')endListeningSession('idle');setStep(0)}} aria-label="Suniye home"><img className="brand-mark-image" src="/assets/suniye-logo.png" alt=""/><span>suniye</span></button><button className="help-link top-help-link" onClick={()=>setHelpOpen(true)}>{ui('How it works',uiLang)} <ArrowRight size={14}/></button><div className="topbar-actions"><select className="locale-picker" aria-label="Interface language" value={uiLang} onChange={e=>setUiLang(e.target.value)}>{['English','తెలుగు','हिन्दी','தமிழ்','ಕನ್ನಡ','മലയാളം','मराठी'].map(name=><option key={name}>{name}</option>)}</select><button className="help-link settings-link" onClick={()=>setSettingsOpen(true)} aria-label="Settings" title="Settings"><Settings size={17}/></button></div></header>
   <main>
    {step>0&&<div className="progress-wrap"><button className="back" onClick={()=>{if(step===3)endListeningSession('idle');setStep(step-1)}} aria-label="Go back"><ArrowLeft size={17}/></button><div className="progress-track">{stepNames.slice(1).map((n,i)=><span key={n} className={step>=i+1?'filled':''}/>)}</div><span className="step-caption">{stepNames[step]}</span></div>}
    <AnimatePresence mode="wait">

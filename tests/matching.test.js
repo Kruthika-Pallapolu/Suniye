@@ -62,7 +62,7 @@ test('exact Lilliput token 42 room 9 announcement matches by token even when doc
 
   assert.deepEqual(alert, { token: '42', room: '9', department: 'cardiology', doctor: 'lilliput' });
   assert.deepEqual(parseHospitalAnnouncement(transcript), {
-    token: '42', room: '9', department: '', doctor: 'Lilliput',
+    token: '42', room: '9', counter: '', platform: '', department: '', doctor: 'Lilliput',
   });
   assert.equal(hospitalAnnouncementMatches(transcript, alert), true);
   assert.equal(hospitalAnnouncementMatches([transcript, 'Token 42 is announced.'], alert), true);
@@ -80,6 +80,46 @@ test('Hospital token remains decisive when configured doctor or room differs', (
   assert.equal(hospitalAnnouncementMatches(
     'Token 43 with the doctor name of Lilliput is announced to come to room number nine.', alert,
   ), false);
+});
+
+test('Hospital notifications retain spoken counter and platform from the original transcript', () => {
+  const counterTranscript = 'టోకెన్ నంబర్ 42, మూడో కౌంటర్ దగ్గరకు రండి.';
+  const counterDetails = extractAnnouncementDetails(counterTranscript, 'Token 42, please come forward.', 'Hospital', 'te-IN');
+  assert.equal(counterDetails.token, '42');
+  assert.equal(counterDetails.counter, '3');
+  assert.equal(counterDetails.provenance.counter, 'original');
+
+  const platformTranscript = 'టోకెన్ నంబర్ 42, ప్లాట్‌ఫారమ్ నంబర్ ఐదు దగ్గరకు రండి.';
+  const platformDetails = extractAnnouncementDetails(platformTranscript, '', 'Hospital', 'te-IN');
+  assert.equal(platformDetails.platform, '5');
+  assert.equal(platformDetails.provenance.platform, 'original');
+
+  const original = 'Token 42, room four, counter three, and platform five.';
+  const conflictingTranslation = 'Token 42, room nine, counter eight, and platform seven.';
+  const conflictingDetails = extractAnnouncementDetails(original, conflictingTranslation, 'Hospital', 'en-IN');
+  assert.equal(conflictingDetails.room, '4');
+  assert.equal(conflictingDetails.counter, '3');
+  assert.equal(conflictingDetails.platform, '5');
+  assert.equal(conflictingDetails.provenance.room, 'original');
+  assert.equal(conflictingDetails.provenance.counter, 'original');
+  assert.equal(conflictingDetails.provenance.platform, 'original');
+
+  const translationOnlyLocation = extractAnnouncementDetails(
+    'Token 42 is being called.',
+    'Token 42, proceed to room nine, counter eight, and platform seven.',
+    'Hospital',
+    'te-IN',
+  );
+  assert.equal(translationOnlyLocation.room, '9');
+  assert.equal(translationOnlyLocation.counter, '8');
+  assert.equal(translationOnlyLocation.platform, '7');
+  assert.equal(translationOnlyLocation.provenance.room, 'translation');
+  assert.equal(translationOnlyLocation.provenance.counter, 'translation');
+  assert.equal(translationOnlyLocation.provenance.platform, 'translation');
+
+  assert.match(appSource, /locationValue=item\.room\|\|item\.counter\|\|item\.platform\|\|'—'/);
+  assert.match(appSource, /locationLabel=item\.room\?'CONSULTATION ROOM':item\.counter\?'COUNTER':item\.platform\?'PLATFORM'/);
+  assert.match(appSource, /room:structuredDetails\.room\|\|extracted\.room,counter:structuredDetails\.counter\|\|extracted\.counter,platform:structuredDetails\.platform\|\|extracted\.platform/);
 });
 
 test('Bus 64 route matches spoken platform three and extracts Platform 3', () => {

@@ -280,12 +280,13 @@ export function extractHospitalCriteria(preferences = {}) {
 
 export function parseHospitalAnnouncement(text) {
   const token = numberAfterLabel(text, /\btoken(?:\s+number)?\s*(?:no\.?|#)?\s*|टोकन(?:\s*(?:नंबर|क्रमांक))?\s*|టోకెన్(?:\s*(?:నంబర్|నం\.?))?\s*|ಟೋಕನ್(?:\s*(?:ನಂಬರ್|ಸಂಖ್ಯೆ))?\s*|ടോക്കൺ(?:\s*(?:നമ്പർ|നമ്പര്))?\s*/iu);
-  const room = extractLocations(text).room || numberAfterLabel(text, /\b(?:consultation\s+)?room\s*(?:number|no\.?|#)?\s*/i);
+  const locations = extractLocations(text);
+  const room = locations.room || numberAfterLabel(text, /\b(?:consultation\s+)?room\s*(?:number|no\.?|#)?\s*/i);
   const department = text.match(/\b([\p{L}-]+)\s+(?:department|counter|clinic|ward|desk)\b/iu)?.[1]
     || text.match(/\b(?:department|counter|clinic|ward|desk)\s+of\s+([\p{L}-]+)\b/iu)?.[1]
     || '';
   const doctor = personNameAfterLabel(text);
-  return { token, room, department, doctor };
+  return { token, room, counter: locations.counter, platform: locations.platform, department, doctor };
 }
 
 export function hospitalAnnouncementMatches(text, criteria = {}) {
